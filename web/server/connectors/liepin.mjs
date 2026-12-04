@@ -210,7 +210,15 @@ export async function fetchLiepinCandidates({ role, mode = 'recommend', keyword 
     const kw = String(keyword || role.searchKeywords?.[0] || role.name || '').trim();
     if (!kw) throw new Error('请填写搜索关键词后再拉取猎聘搜索列表');
     args.push('search', kw);
-    if (role.hardRules?.city) args.push('--city', role.hardRules.city);
+    if (role.hardRules?.city) {
+      const firstCity = String(role.hardRules.city).split(/[/、,，\s]+/).map(s => s.trim()).filter(Boolean)[0];
+      if (firstCity) args.push('--city', firstCity);
+    }
+    if (role.hardRules?.minYears != null || role.hardRules?.maxYears != null) {
+      const lo = role.hardRules?.minYears ?? 0;
+      const hi = role.hardRules?.maxYears ?? 10;
+      if (lo <= hi) args.push('--experience', `${lo}-${hi}年`);
+    }
     args.push('--json');
   } else {
     args.push('recommend', '--json');
@@ -248,6 +256,8 @@ export async function fetchLiepinCandidates({ role, mode = 'recommend', keyword 
       platformMeta: {
         resumeId,
         talentId: String(item.talentId || resumeId),
+        imId: String(item.im_id || item.imId || ''),
+        userId: String(item.user_id || item.userId || ''),
         subType: mode
       },
       name,
@@ -334,4 +344,115 @@ export async function greetLiepinCandidate({ candidate, role, message, ejobId = 
     throw new Error(`猎聘打招呼失败：${(res.stderr || res.stdout || '未知错误').slice(0, 200)}`);
   }
   return { ok: true, skipped: false, message: '已通过猎聘发出打招呼消息' };
+}
+
+export async function fetchLiepinRecentChats({ execCli = defaultExecLiepin } = {}) {
+  const res = await execCli(['chatlist', '--json'], { timeoutMs: 35000 });
+  const combined = `${res.stdout}\n${res.stderr}`;
+  const risk = detectRiskSignal('猎聘', combined);
+  if (risk) throw risk;
+  if (!res.ok) {
+    throw new Error(`读取猎聘聊天列表失败：${(res.stderr || res.stdout || '未知错误').slice(0, 200)}`);
+  }
+  let parsed = [];
+  try {
+    const data = parseLiepinJsonOutput(res.stdout);
+    parsed = Array.isArray(data) ? data : (Array.isArray(data?.list) ? data.list : []);
+  } catch {
+    parsed = [];
+  }
+  const items = parsed.map((c, idx) => ({
+    platform: 'liepin',
+    index: idx + 1,
+    imId: String(c.im_id || c.imId || c.contactId || ''),
+    resumeId: String(c.resume_id || c.resumeId || ''),
+    name: String(c.name || c.realName || c.cName || `猎聘会话#${idx + 1}`).trim(),
+    unreadCount: Number.parseInt(c.unread_count ?? c.unreadCount ?? 0, 10) || 0,
+    jobTitle: String(c.jobTitle || c.jobName || '').trim(),
+    lastMessage: String(c.lastMessage || c.lastMsg || c.content || '').trim(),
+    lastTime: String(c.lastTime || c.updateTime || '').trim(),
+    entryType: 'chat'
+  }));
+  return {
+    platform: 'liepin',
+    badgeCount: items.reduce((sum, x) => sum + (x.unreadCount > 0 ? 1 : 0), 0),
+    items
+  };
+}
+
+export async function fetchLiepinUnreadInbox({ execCli = defaultExecLiepin } = {}) {
+  const chatResult = await fetchLiepinRecentChats({ execCli });
+  const unreadChats = chatResult.items.filter(x => x.unreadCount > 0);
+
+  // 同时拉取猎聘 LPT 投递箱（talent），合并去重
+  let talentItems = [];
+  const talentRes = await execCli(['talent', '--json'], { timeoutMs: 35000 });
+  const talentRisk = detectRiskSignal('猎聘', `${talentRes.stdout}\n${talentRes.stderr}`);
+  if (talentRisk) throw talentRisk;
+  if (talentRes.ok) {
+    try {
+      const data = parseLiepinJsonOutput(talentRes.stdout);
+      const list = Array.isArray(data) ? data : (Array.isArray(data?.list) ? data.list : []);
+      talentItems = list.map((t, idx) => ({
+        platform: 'liepin',
+        index: idx + 1,
+        imId: String(t.im_id || t.imId || ''),
+        resumeId: String(t.resume_id || t.resumeId || t.talentId || t.id || ''),
+        name: String(t.name || t.realName || `猎聘投递#${idx + 1}`).trim(),
+        unreadCount: 1,
+        jobTitle: String(t.jobTitle || t.jobName || '').trim(),
+        lastMessage: String(t.summary || '主动投递简历').trim(),
+        lastTime: String(t.applyTime || t.createTime || '').trim(),
+        entryType: 'talent_delivery'
+      }));
+    } catch {
+      talentItems = [];
+    }
+  }
+
+  const seen = new Set();
+  const merged = [];
+  for (const item of [...talentItems, ...unreadChats]) {
+    const key = item.resumeId || item.imId || `${item.name}::${item.jobTitle}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
+  }
+
+  return {
+    platform: 'liepin',
+    badgeCount: merged.length,
+    unreadChatCount: unreadChats.length,
+    talentDeliveryCount: talentItems.length,
+    items: merged
+  };
+}
+
+export async function readLiepinChatMsg({ imId, execCli = defaultExecLiepin }) {
+  if (!imId) return { ok: false, resumeId: '', historyText: '' };
+  const res = await execCli(['chatmsg', String(imId), '--resolve-resume', '--json'], { timeoutMs: 30000 });
+  const risk = detectRiskSignal('猎聘', `${res.stdout}\n${res.stderr}`);
+  if (risk) throw risk;
+  if (!res.ok) return { ok: false, resumeId: '', historyText: '' };
+  try {
+    const data = parseLiepinJsonOutput(res.stdout);
+    const msgs = Array.isArray(data?.messages) ? data.messages : (Array.isArray(data) ? data : []);
+    const historyText = msgs.map(m => `${m.sender || m.from || ''}: ${m.content || m.text || ''}`).join('\n');
+    return {
+      ok: true,
+      resumeId: String(data?.resume_id || data?.resumeId || ''),
+      historyText: historyText.trim() || res.stdout.trim().slice(0, 2000)
+    };
+  } catch {
+    return { ok: true, resumeId: '', historyText: res.stdout.trim().slice(0, 2000) };
+  }
+}
+
+export async function requestLiepinResume({ resumeId, execCli = defaultExecLiepin }) {
+  if (!resumeId) throw new Error('缺少猎聘 resume_id，无法索要简历');
+  const res = await execCli(['request-resume', String(resumeId)], { timeoutMs: 30000 });
+  const risk = detectRiskSignal('猎聘', `${res.stdout}\n${res.stderr}`);
+  if (risk) throw risk;
+  if (!res.ok) throw new Error(`猎聘索要简历失败：${(res.stderr || res.stdout || '').slice(0, 180)}`);
+  return { ok: true, message: '已通过猎聘向候选人索要简历' };
 }

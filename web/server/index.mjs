@@ -8,8 +8,9 @@ import { WorkbenchStore } from './store.mjs';
 import { JobRunner } from './job-runner.mjs';
 import { extractRoleFromJd, testLlmConnection } from './engine/llm-screener.mjs';
 import { checkBossCli, installBossCli, launchBossLogin, probeBossBrowserState, verifyBossLogin } from './connectors/boss.mjs';
-import { checkLiepinCli, installLiepinCli, launchLiepinLogin, startLiepinInteractiveLogin, verifyLiepinLogin } from './connectors/liepin.mjs';
+import { checkLiepinCli, installLiepinCli, launchLiepinLogin, probeLiepinBrowserState, startLiepinInteractiveLogin, verifyLiepinLogin } from './connectors/liepin.mjs';
 import { exportCandidatesToCsv } from './exporter.mjs';
+import { archiveResumeBuffer, exportViyNineColumnCsv } from './engine/asset-archiver.mjs';
 
 const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
 
@@ -100,6 +101,7 @@ class PlatformMonitor {
         install: installLiepinCli,
         launchLogin: launchLiepinLogin,
         verifyLogin: verifyLiepinLogin,
+        probePassive: probeLiepinBrowserState,
         startInteractiveLogin: customLiepin ? null : startLiepinInteractiveLogin,
         ...(ops.liepin || {})
       }
@@ -111,7 +113,7 @@ class PlatformMonitor {
     this.activeChildren = new Map();
     this.state = {
       boss: { installed: false, state: 'checking', message: '正在自动检查安装与登录状态...' },
-      liepin: { installed: false, state: 'disabled', message: '暂未启用' }
+      liepin: { installed: false, state: 'checking', message: '正在自动检查安装与登录状态...' }
     };
   }
 
@@ -199,8 +201,9 @@ class PlatformMonitor {
   }
 
   startInitialChecks() {
-    // 后台自动巡检 BOSS 直聘（猎聘暂未启用，避免后台唤醒多余浏览器）
+    // 后台并发自动巡检 BOSS 直聘 + 猎聘
     void this.checkOne('boss');
+    void this.checkOne('liepin');
   }
 
   startInstall(platform) {
@@ -375,18 +378,32 @@ export async function createWorkbenchServer({
 
       // --- Bootstrap ---
       if (method === 'GET' && pathname === '/api/bootstrap') {
-        const [settings, roles] = await Promise.all([
+        const [settings, roles, navCounts] = await Promise.all([
           store.getSettings(),
-          store.listRoles()
+          store.listRoles(),
+          store.computeNavCounts()
         ]);
         sendJson(res, 200, {
           csrfToken,
           dataDir: store.dataDir,
           settings: maskSettings(settings),
           roles,
+          navCounts,
           platformStatus: monitor.getStatus(),
           jobs: jobRunner.listJobs()
         });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/nav-counts') {
+        const navCounts = await store.computeNavCounts();
+        sendJson(res, 200, { navCounts });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/index-queue') {
+        const queue = await store.rebuildIndexQueue();
+        sendJson(res, 200, { queue });
         return;
       }
 
@@ -512,10 +529,39 @@ export async function createWorkbenchServer({
           decision: url.searchParams.get('decision') || '',
           source: url.searchParams.get('source') || '',
           greetStatus: url.searchParams.get('greetStatus') || '',
+          assetStatus: url.searchParams.get('assetStatus') || '',
           query: url.searchParams.get('query') || ''
         };
         const candidates = await store.listCandidates(filter);
         sendJson(res, 200, { candidates });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/stats/summary') {
+        const window = url.searchParams.get('window') || 'today';
+        const roleId = url.searchParams.get('roleId') || '';
+        const summary = await store.computeStatsSummary({ window, roleId });
+        sendJson(res, 200, summary);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/inbox/latest') {
+        const runs = await store.listInboxRuns(10);
+        sendJson(res, 200, { latest: runs[0] || null, runs });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/export/viy-ledger.csv') {
+        const roleId = url.searchParams.get('roleId') || '';
+        const candidates = await store.listCandidates(roleId ? { roleId } : {});
+        const csv = exportViyNineColumnCsv(candidates);
+        const stamp = new Date().toISOString().slice(0, 10);
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="dedup-ledger-${stamp}.csv"`
+        });
+        res.end(csv);
         return;
       }
 
@@ -560,6 +606,84 @@ export async function createWorkbenchServer({
         return;
       }
 
+      const candAttachMatch = pathname.match(/^\/api\/candidates\/([^/]+)\/attach-resume$/);
+      if (candAttachMatch && method === 'POST') {
+        const candId = decodeURIComponent(candAttachMatch[1]);
+        const cand = await store.getCandidate(candId);
+        if (!cand) {
+          sendJson(res, 404, { error: '未找到指定候选人' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const fileName = String(body.name || 'resume.pdf');
+        const buffer = Buffer.from(String(body.contentBase64 || ''), 'base64');
+        const asset = await archiveResumeBuffer({ store, candidate: cand, fileName, buffer });
+        sendJson(res, 200, { asset });
+        return;
+      }
+
+      const candReqResumeMatch = pathname.match(/^\/api\/candidates\/([^/]+)\/request-resume$/);
+      if (candReqResumeMatch && method === 'POST') {
+        const candId = decodeURIComponent(candReqResumeMatch[1]);
+        const cand = await store.getCandidate(candId);
+        if (!cand) {
+          sendJson(res, 404, { error: '未找到指定候选人' });
+          return;
+        }
+        let result;
+        if (cand.source === 'boss') {
+          result = await jobRunner.connectors.requestBossAttachmentResume({ name: cand.name });
+        } else if (cand.source === 'liepin') {
+          const rid = cand.platformMeta?.resumeId || cand.platformCandidateId;
+          result = await jobRunner.connectors.requestLiepinResume({ resumeId: rid });
+        } else {
+          sendJson(res, 400, { error: '本地上传简历无需向平台索要' });
+          return;
+        }
+        const stamp = new Date().toISOString().slice(0, 10);
+        const nextNote = [cand.manualNote, `${stamp} 已发求简历请求`].filter(Boolean).join('；');
+        await store.updateCandidate(cand.id, { manualNote: nextNote });
+        sendJson(res, 200, { ok: true, message: result?.message || '已发送求简历请求' });
+        return;
+      }
+
+      const candDownloadMatch = pathname.match(/^\/api\/candidates\/([^/]+)\/download-asset$/);
+      if (candDownloadMatch && method === 'GET') {
+        const candId = decodeURIComponent(candDownloadMatch[1]);
+        const cand = await store.getCandidate(candId);
+        const filePath = cand?.resumeAsset?.filePath || cand?.filePath || '';
+        if (!filePath || !path.resolve(filePath).startsWith(path.resolve(store.dataDir))) {
+          sendJson(res, 404, { error: '该候选人暂无归档原件' });
+          return;
+        }
+        const buf = await readFile(filePath);
+        const ext = path.extname(filePath).toLowerCase();
+        const mime = ext === '.pdf' ? 'application/pdf' : ext === '.png' ? 'image/png' : ext === '.txt' ? 'text/plain; charset=utf-8' : 'application/octet-stream';
+        const safeFileName = encodeURIComponent(path.basename(filePath));
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': mime,
+          'Content-Disposition': `inline; filename*=UTF-8''${safeFileName}`
+        });
+        res.end(buf);
+        return;
+      }
+
+      const candPreviewMatch = pathname.match(/^\/api\/candidates\/([^/]+)\/preview-image$/);
+      if (candPreviewMatch && method === 'GET') {
+        const candId = decodeURIComponent(candPreviewMatch[1]);
+        const cand = await store.getCandidate(candId);
+        const imgPath = cand?.resumeAsset?.previewImagePath || (cand?.resumeAsset?.ext === '.png' ? cand?.resumeAsset?.filePath : '');
+        if (!imgPath || !path.resolve(imgPath).startsWith(path.resolve(store.dataDir))) {
+          sendJson(res, 404, { error: '该候选人暂无在线简历预览图' });
+          return;
+        }
+        const buf = await readFile(imgPath);
+        res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'image/png' });
+        res.end(buf);
+        return;
+      }
+
       const candMatch = pathname.match(/^\/api\/candidates\/([^/]+)$/);
       if (candMatch && method === 'PATCH') {
         const candId = decodeURIComponent(candMatch[1]);
@@ -575,6 +699,22 @@ export async function createWorkbenchServer({
         return;
       }
 
+      if (method === 'POST' && pathname === '/api/jobs/inbox-sync') {
+        const body = await readJsonBody(req);
+        const platforms = Array.isArray(body.platforms) && body.platforms.length > 0 ? body.platforms : ['boss', 'liepin'];
+        const job = jobRunner.startInboxSyncJob({ platforms, roleId: body.roleId || '' });
+        sendJson(res, 202, { job });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/jobs/inbox-backfill') {
+        const body = await readJsonBody(req);
+        const platform = body.platform === 'liepin' ? 'liepin' : 'boss';
+        const job = jobRunner.startInboxBackfillJob({ platform, roleId: body.roleId || '' });
+        sendJson(res, 202, { job });
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/jobs/fetch') {
         const body = await readJsonBody(req);
         const platform = body.platform;
@@ -587,7 +727,9 @@ export async function createWorkbenchServer({
           roleId: body.roleId,
           mode: body.mode === 'search' ? 'search' : 'recommend',
           keyword: body.keyword || '',
-          limit: Number(body.limit) || 20
+          keywordMode: body.keywordMode === 'four_groups' ? 'four_groups' : 'single',
+          limit: Number(body.limit) || 20,
+          enableLayer2Detail: body.enableLayer2Detail !== false
         });
         // 若任务触发风控/登录过期，自动把对应平台切回 need_login
         const unsub = jobRunner.subscribe(job.id, (snap) => {
@@ -630,8 +772,48 @@ export async function createWorkbenchServer({
         }
         const job = jobRunner.startBatchGreetJob({
           candidateIds,
-          message: body.message || ''
+          message: body.message || '',
+          verifyBossDelivery: body.verifyBossDelivery !== false
         });
+        sendJson(res, 202, { job });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/jobs/favorite') {
+        const body = await readJsonBody(req);
+        const candidateIds = Array.isArray(body.candidateIds) ? body.candidateIds : [];
+        if (candidateIds.length === 0) {
+          sendJson(res, 400, { error: '请先勾选要收藏的 BOSS 候选人' });
+          return;
+        }
+        const job = jobRunner.startBatchFavoriteJob({ candidateIds });
+        sendJson(res, 202, { job });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/jobs/screen-existing') {
+        const body = await readJsonBody(req);
+        const candidateIds = Array.isArray(body.candidateIds) ? body.candidateIds : [];
+        if (candidateIds.length === 0) {
+          sendJson(res, 400, { error: '请先选择要送入初筛的候选人' });
+          return;
+        }
+        const job = jobRunner.startScreenExistingJob({
+          candidateIds,
+          roleId: body.roleId || ''
+        });
+        sendJson(res, 202, { job });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/jobs/collect-resumes') {
+        const body = await readJsonBody(req);
+        const candidateIds = Array.isArray(body.candidateIds) ? body.candidateIds : [];
+        if (candidateIds.length === 0) {
+          sendJson(res, 400, { error: '请先勾选要取件归档的候选人' });
+          return;
+        }
+        const job = jobRunner.startCollectResumesJob({ candidateIds });
         sendJson(res, 202, { job });
         return;
       }

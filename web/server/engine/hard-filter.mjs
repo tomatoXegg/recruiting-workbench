@@ -1,3 +1,54 @@
+const UNIVERSITIES_985 = new Set([
+  '清华大学', '北京大学', '中国人民大学', '北京航空航天大学', '北京理工大学', '中国农业大学', '北京师范大学', '中央民族大学',
+  '南开大学', '天津大学', '大连理工大学', '东北大学', '吉林大学', '哈尔滨工业大学', '复旦大学', '同济大学', '上海交通大学',
+  '华东师范大学', '南京大学', '东南大学', '浙江大学', '中国科学技术大学', '厦门大学', '山东大学', '中国海洋大学', '武汉大学',
+  '华中科技大学', '中南大学', '湖南大学', '国防科技大学', '中山大学', '华南理工大学', '四川大学', '电子科技大学', '重庆大学',
+  '西安交通大学', '西北工业大学', '西北农林科技大学', '兰州大学'
+]);
+
+const UNIVERSITIES_211_EXTRA = new Set([
+  '北京交通大学', '北京工业大学', '北京科技大学', '北京化工大学', '北京邮电大学', '北京林业大学', '北京中医药大学',
+  '北京外国语大学', '中国传媒大学', '对外经济贸易大学', '中央财经大学', '中国政法大学', '华北电力大学', '中国石油大学',
+  '中国矿业大学', '中国地质大学', '河北工业大学', '太原理工大学', '内蒙古大学', '辽宁大学', '大连海事大学', '延边大学',
+  '东北师范大学', '哈尔滨工程大学', '东北农业大学', '东北林业大学', '华东理工大学', '东华大学', '上海财经大学', '上海大学',
+  '苏州大学', '南京航空航天大学', '南京理工大学', '江南大学', '南京农业大学', '中国药科大学', '河海大学', '南京师范大学',
+  '安徽大学', '合肥工业大学', '福州大学', '南昌大学', '郑州大学', '武汉理工大学', '华中农业大学', '华中师范大学', '中南财经政法大学',
+  '湖南师范大学', '暨南大学', '华南师范大学', '广西大学', '海南大学', '西南交通大学', '西南财经大学', '四川农业大学', '西南大学',
+  '贵州大学', '云南大学', '西北大学', '西安电子科技大学', '长安大学', '陕西师范大学', '青海大学', '宁夏大学', '新疆大学', '石河子大学',
+  '南方科技大学', '深圳大学', '香港中文大学(深圳)'
+]);
+
+function extractUniversityName(text) {
+  const m = String(text || '').match(/([\u4e00-\u9fa5]{2,14}(?:大学|学院))/);
+  return m ? m[1] : '';
+}
+
+function parseSalaryRangeK(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const m = s.match(/(\d+(?:\.\d+)?)\s*[-~到至]\s*(\d+(?:\.\d+)?)\s*([KkWw万]?)/);
+  if (!m) return null;
+  let lo = Number(m[1]);
+  let hi = Number(m[2]);
+  const unit = m[3].toLowerCase();
+  if (unit === 'w' || unit === '万') {
+    lo *= 10;
+    hi *= 10;
+  }
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null;
+  return { minK: Math.min(lo, hi), maxK: Math.max(lo, hi) };
+}
+
+export function detectTargetCompanyHit(role, text) {
+  const targets = Array.isArray(role?.targetCompanies) ? role.targetCompanies.filter(Boolean) : [];
+  if (targets.length === 0) return '';
+  const lower = String(text || '').toLowerCase();
+  for (const company of targets) {
+    if (lower.includes(String(company).toLowerCase())) return company;
+  }
+  return '';
+}
+
 const DEGREE_RANK = new Map([
   ['不限', 0],
   ['高中及以下', 1],
@@ -81,9 +132,36 @@ export function runHardFilter(role, candidate) {
     }
   }
 
-  // 2. 学历底线
+  // 2. 学历底线 + 学历性质与院校等次表（G17）
   const requiredDegree = String(hard.minDegree || '不限').trim();
   const requiredRank = DEGREE_RANK.get(requiredDegree) ?? 0;
+  const degreePolicy = hard.degreePolicy || {};
+  const schoolName = extractUniversityName(searchableText);
+
+  if (degreePolicy.allowNonFullTime === false && /非全日制|自考|成考|函授|网络教育|夜大/.test(searchableText)) {
+    reasons.push('简历命中非统招/非全日制学历，不符合岗位「学历性质」硬要求');
+  }
+  if (degreePolicy.allowUpgradeFromCollege === false && /专升本/.test(searchableText)) {
+    reasons.push('简历命中「专升本」，不符合岗位不接受专升本的硬要求');
+  }
+  if (degreePolicy.schoolTier && degreePolicy.schoolTier !== '不限') {
+    const explicitly985 = /985/.test(searchableText) || (schoolName && UNIVERSITIES_985.has(schoolName));
+    const explicitly211 = explicitly985 || /211|双一流/.test(searchableText) || (schoolName && UNIVERSITIES_211_EXTRA.has(schoolName));
+    if (degreePolicy.schoolTier === '985') {
+      if (schoolName && !explicitly985) {
+        reasons.push(`毕业院校「${schoolName}」不在 985 名单内，不满足院校等次硬门槛`);
+      } else if (!explicitly985) {
+        warnings.push('列表未明示毕业院校，需在第二层详情核实是否满足 985');
+      }
+    } else if (degreePolicy.schoolTier === '211及以上') {
+      if (schoolName && !explicitly211) {
+        reasons.push(`毕业院校「${schoolName}」不在 985/211 名单内，不满足院校等次硬门槛`);
+      } else if (!explicitly211) {
+        warnings.push('列表未明示毕业院校，需在第二层详情核实是否满足 211 及以上');
+      }
+    }
+  }
+
   if (requiredRank > 0) {
     if (degreeRank !== null) {
       if (requiredDegree === '统招本科') {
@@ -97,6 +175,17 @@ export function runHardFilter(role, candidate) {
       }
     } else {
       warnings.push(`简历未标明学历，需人工核实是否满足「${requiredDegree}」`);
+    }
+  }
+
+  // 2.5 薪资带宽硬核对（期望下限超预算上限 25% 以上直接告警，超 45% 硬淘汰）
+  const roleBudget = parseSalaryRangeK(hard.salaryRange);
+  const candSalary = parseSalaryRangeK(candidate.salary);
+  if (roleBudget && candSalary) {
+    if (candSalary.minK > roleBudget.maxK * 1.45) {
+      reasons.push(`期望薪资下限 ${candSalary.minK}K 远超岗位预算上限 ${roleBudget.maxK}K`);
+    } else if (candSalary.minK > roleBudget.maxK * 1.15) {
+      warnings.push(`期望薪资（${candidate.salary}）高于岗位预算（${hard.salaryRange}），需话术确认`);
     }
   }
 
@@ -149,9 +238,13 @@ export function runHardFilter(role, candidate) {
     }
   }
 
+  const targetCompanyHit = detectTargetCompanyHit(role, searchableText);
+
   return {
     passed: reasons.length === 0,
     reasons,
-    warnings
+    warnings,
+    schoolName,
+    targetCompanyHit
   };
 }

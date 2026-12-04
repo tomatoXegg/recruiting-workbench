@@ -72,7 +72,12 @@ test('workbench server E2E: role CRUD, local upload screening, batch greet, and 
       greetBossCandidate: async ({ candidate }) => {
         greetedNames.push(candidate.name);
         return { ok: true, skipped: false, message: '已发送' };
-      }
+      },
+      previewBossResume: async () => ({ ok: false, imagePath: '' }),
+      fetchBossRecentChats: async () => ({
+        platform: 'boss',
+        items: greetedNames.map(n => ({ platform: 'boss', name: n, lastMessage: '已打招呼' }))
+      })
     },
     evaluateLlm: async ({ candidate }) => ({
       decision: 'recommend',
@@ -237,11 +242,11 @@ test('v1.1 platform state machine & DeepSeek lock: auto-check, login auto-poll, 
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    // 等待启动自动巡检收敛（仅自动巡检 BOSS，猎聘保持 disabled）
+    // 等待启动自动巡检收敛（BOSS + 猎聘并发自动巡检）
     await new Promise(r => setTimeout(r, 40));
     const boot = await (await fetch(`${baseUrl}/api/bootstrap`)).json();
     assert.equal(boot.platformStatus.boss.state, 'need_login');
-    assert.equal(boot.platformStatus.liepin.state, 'disabled');
+    assert.equal(boot.platformStatus.liepin.state, 'not_installed');
 
     const headers = { 'Content-Type': 'application/json', 'X-CSRF-Token': boot.csrfToken };
 

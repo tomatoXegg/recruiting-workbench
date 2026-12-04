@@ -1,7 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 export const DEFAULT_SETTINGS = {
   company: {
@@ -23,7 +23,9 @@ export const DEFAULT_SETTINGS = {
     greetDelayMinMs: 3200,
     greetDelayMaxMs: 5500,
     detailDelayMinMs: 2500,
-    detailDelayMaxMs: 6500
+    detailDelayMaxMs: 6500,
+    liepinDailyResumeCap: 300,
+    captureGreetShot: false
   }
 };
 
@@ -75,7 +77,9 @@ function mergeSettings(saved) {
       greetDelayMinMs: clampInt(saved.safety?.greetDelayMinMs, 3000, 15000, base.safety.greetDelayMinMs),
       greetDelayMaxMs: clampInt(saved.safety?.greetDelayMaxMs, 4000, 20000, base.safety.greetDelayMaxMs),
       detailDelayMinMs: clampInt(saved.safety?.detailDelayMinMs, 2000, 10000, base.safety.detailDelayMinMs),
-      detailDelayMaxMs: clampInt(saved.safety?.detailDelayMaxMs, 4000, 15000, base.safety.detailDelayMaxMs)
+      detailDelayMaxMs: clampInt(saved.safety?.detailDelayMaxMs, 4000, 15000, base.safety.detailDelayMaxMs),
+      liepinDailyResumeCap: clampInt(saved.safety?.liepinDailyResumeCap, 10, 300, base.safety.liepinDailyResumeCap),
+      captureGreetShot: Boolean(saved.safety?.captureGreetShot ?? base.safety.captureGreetShot)
     }
   };
 }
@@ -103,21 +107,51 @@ export function normalizeRoleInput(input, existing = null) {
     }
     return [];
   };
+  const degreePolicyInput = hard.degreePolicy || existing?.hardRules?.degreePolicy || {};
+  const allowedTiers = new Set(['不限', '一本及以上', '211及以上', '985']);
+  const schoolTier = allowedTiers.has(degreePolicyInput.schoolTier) ? degreePolicyInput.schoolTier : '不限';
+  const rawSearchKeywords = toStringList(input.searchKeywords !== undefined ? input.searchKeywords : existing?.searchKeywords);
+  const kwGroupsInput = input.keywordGroups || existing?.keywordGroups || {};
+  const keywordGroups = {
+    ability: toStringList(kwGroupsInput.ability !== undefined ? kwGroupsInput.ability : rawSearchKeywords),
+    tools: toStringList(kwGroupsInput.tools),
+    product: toStringList(kwGroupsInput.product),
+    jargon: toStringList(kwGroupsInput.jargon)
+  };
+  const mergedSearchKeywords = rawSearchKeywords.length > 0
+    ? rawSearchKeywords
+    : [...new Set([...keywordGroups.ability, ...keywordGroups.tools, ...keywordGroups.product, ...keywordGroups.jargon])].slice(0, 8);
+  const coreSkills = toStringList(input.coreSkills !== undefined ? input.coreSkills : (existing?.coreSkills || input.mustKeywords || existing?.mustKeywords));
+  const mustKeywords = toStringList(input.mustKeywords !== undefined ? input.mustKeywords : (existing?.mustKeywords || coreSkills));
+  const priority = ['urgent', 'normal', 'low'].includes(input.priority) ? input.priority : (existing?.priority || 'normal');
+
   return {
     id: existing?.id || `role_${randomUUID().slice(0, 8)}`,
     name: String(input.name ?? existing?.name ?? '').trim(),
+    roleAliases: toStringList(input.roleAliases !== undefined ? input.roleAliases : existing?.roleAliases),
+    priority,
+    dailyTarget: clampInt(input.dailyTarget ?? existing?.dailyTarget, 5, 100, 20),
     status: ['open', 'paused'].includes(input.status) ? input.status : (existing?.status || 'open'),
     jdText: String(input.jdText ?? existing?.jdText ?? '').trim(),
     hardRules: {
       city: String(hard.city ?? existing?.hardRules?.city ?? '').trim(),
       minDegree: String(hard.minDegree ?? existing?.hardRules?.minDegree ?? '不限').trim() || '不限',
+      degreePolicy: {
+        allowNonFullTime: degreePolicyInput.allowNonFullTime !== undefined ? Boolean(degreePolicyInput.allowNonFullTime) : true,
+        allowUpgradeFromCollege: degreePolicyInput.allowUpgradeFromCollege !== undefined ? Boolean(degreePolicyInput.allowUpgradeFromCollege) : true,
+        schoolTier
+      },
       minYears: toNullableNum(hard.minYears !== undefined ? hard.minYears : existing?.hardRules?.minYears, true),
       maxYears: toNullableNum(hard.maxYears !== undefined ? hard.maxYears : existing?.hardRules?.maxYears, false),
       maxAge: toNullableNum(hard.maxAge !== undefined ? hard.maxAge : existing?.hardRules?.maxAge, false),
-      salaryRange: String(hard.salaryRange ?? existing?.hardRules?.salaryRange ?? '').trim()
+      salaryRange: String(hard.salaryRange ?? existing?.hardRules?.salaryRange ?? '').trim(),
+      maxGapMonths: toNullableNum(hard.maxGapMonths !== undefined ? hard.maxGapMonths : existing?.hardRules?.maxGapMonths, false)
     },
-    searchKeywords: toStringList(input.searchKeywords !== undefined ? input.searchKeywords : existing?.searchKeywords),
-    mustKeywords: toStringList(input.mustKeywords !== undefined ? input.mustKeywords : existing?.mustKeywords),
+    coreSkills,
+    targetCompanies: toStringList(input.targetCompanies !== undefined ? input.targetCompanies : existing?.targetCompanies),
+    keywordGroups,
+    searchKeywords: mergedSearchKeywords,
+    mustKeywords,
     excludeNotes: String(input.excludeNotes ?? existing?.excludeNotes ?? '').trim(),
     greetTemplate: String(
       input.greetTemplate !== undefined
@@ -145,7 +179,15 @@ export class WorkbenchStore {
     this.settingsFile = path.join(this.dataDir, 'settings.json');
     this.rolesFile = path.join(this.dataDir, 'roles.json');
     this.candidatesFile = path.join(this.dataDir, 'candidates.json');
+    this.inboxRunsFile = path.join(this.dataDir, 'inbox-runs.json');
     this.uploadsDir = path.join(this.dataDir, 'uploads');
+    this.resumesLocalDir = path.join(this.dataDir, 'resumes', 'local');
+    this.resumesPreviewDir = path.join(this.dataDir, 'resumes', 'previews');
+    this.greetedShotsDir = path.join(this.dataDir, 'resumes', 'greeted-shots');
+    this.sidecarsDir = path.join(this.dataDir, 'sidecars');
+    this.identityFile = path.join(this.sidecarsDir, 'identity.jsonl');
+    this.indexQueueFile = path.join(this.sidecarsDir, 'index.jsonl');
+    this.pushLedgerFile = path.join(this.sidecarsDir, 'push-ledger.jsonl');
     this._writeChain = Promise.resolve();
   }
 
@@ -158,6 +200,10 @@ export class WorkbenchStore {
   async init() {
     await mkdir(this.dataDir, { recursive: true });
     await mkdir(this.uploadsDir, { recursive: true });
+    await mkdir(this.resumesLocalDir, { recursive: true });
+    await mkdir(this.resumesPreviewDir, { recursive: true });
+    await mkdir(this.greetedShotsDir, { recursive: true });
+    await mkdir(this.sidecarsDir, { recursive: true });
     // 修复历史因 Number(null)===0 产生的 maxYears/maxAge 脏数据
     const data = await readJsonOrDefault(this.rolesFile, { roles: [] });
     if (Array.isArray(data.roles) && data.roles.length > 0) {
@@ -248,6 +294,8 @@ export class WorkbenchStore {
     if (filter.decision) list = list.filter(c => c.decision === filter.decision);
     if (filter.source) list = list.filter(c => c.source === filter.source);
     if (filter.greetStatus) list = list.filter(c => c.greetStatus === filter.greetStatus);
+    if (filter.assetStatus === 'collected') list = list.filter(c => Boolean(c.resumeAsset?.filePath || c.filePath));
+    if (filter.assetStatus === 'missing') list = list.filter(c => !(c.resumeAsset?.filePath || c.filePath));
     if (filter.query) {
       const q = String(filter.query).trim().toLowerCase();
       if (q) {
@@ -282,9 +330,12 @@ export class WorkbenchStore {
           ...record,
           id: prev.id,
           dedupKey,
-          // 保护已发送打招呼状态不被重拉覆盖
+          // 保护已确认送达的打招呼状态不被重拉覆盖；允许 verify_failed / failed 重新补打
           greetStatus: prev.greetStatus === 'sent' ? 'sent' : (record.greetStatus || prev.greetStatus || 'pending'),
+          greetVerified: prev.greetStatus === 'sent' ? Boolean(prev.greetVerified ?? true) : Boolean(record.greetVerified ?? prev.greetVerified ?? false),
           greetedAt: prev.greetedAt || record.greetedAt || null,
+          favoriteStatus: prev.favoriteStatus === 'favorited' ? 'favorited' : (record.favoriteStatus || prev.favoriteStatus || 'none'),
+          resumeAsset: record.resumeAsset || prev.resumeAsset || null,
           createdAt: prev.createdAt || now,
           updatedAt: now
         };
@@ -317,9 +368,21 @@ export class WorkbenchStore {
         reasons: Array.isArray(record.reasons) ? record.reasons : [],
         risks: Array.isArray(record.risks) ? record.risks : [],
         hardFilterResult: record.hardFilterResult || null,
+        screenLayer: record.screenLayer || 'L2_card',
+        holdCategory: record.holdCategory || 'none',
+        coreSkillsCheck: Array.isArray(record.coreSkillsCheck) ? record.coreSkillsCheck : [],
+        missingEvidence: Array.isArray(record.missingEvidence) ? record.missingEvidence : [],
+        followUpQuestion: record.followUpQuestion || '',
+        targetCompanyHit: record.targetCompanyHit || '',
+        inboxCategory: record.inboxCategory || '',
+        intentStatus: record.intentStatus || 'none',
+        favoriteStatus: record.favoriteStatus || 'none',
+        favoritedAt: record.favoritedAt || null,
         greetStatus: record.greetStatus || 'pending',
+        greetVerified: Boolean(record.greetVerified),
         greetedAt: record.greetedAt || null,
         greetNote: record.greetNote || '',
+        resumeAsset: record.resumeAsset || null,
         manualNote: record.manualNote || '',
         createdAt: now,
         updatedAt: now
@@ -338,14 +401,267 @@ export class WorkbenchStore {
       if (idx === -1) throw new Error('未找到指定候选人');
       const allowed = {};
       if (['recommend', 'maybe', 'reject'].includes(patch.decision)) allowed.decision = patch.decision;
-      if (['pending', 'sent', 'failed', 'skipped'].includes(patch.greetStatus)) allowed.greetStatus = patch.greetStatus;
+      if (['pending', 'sent', 'verify_failed', 'failed', 'skipped'].includes(patch.greetStatus)) allowed.greetStatus = patch.greetStatus;
+      if (typeof patch.greetVerified === 'boolean') allowed.greetVerified = patch.greetVerified;
       if (patch.greetedAt !== undefined) allowed.greetedAt = patch.greetedAt;
       if (patch.greetNote !== undefined) allowed.greetNote = String(patch.greetNote);
+      if (['none', 'favorited', 'failed'].includes(patch.favoriteStatus)) allowed.favoriteStatus = patch.favoriteStatus;
+      if (patch.favoritedAt !== undefined) allowed.favoritedAt = patch.favoritedAt;
+      if (['none', 'interested', 'declined'].includes(patch.intentStatus)) allowed.intentStatus = patch.intentStatus;
+      if (patch.resumeAsset !== undefined) allowed.resumeAsset = patch.resumeAsset;
+      if (patch.filePath !== undefined) allowed.filePath = String(patch.filePath || '');
       if (patch.manualNote !== undefined) allowed.manualNote = String(patch.manualNote);
       list[idx] = { ...list[idx], ...allowed, updatedAt: new Date().toISOString() };
       await atomicWriteJson(this.candidatesFile, { candidates: list });
       return list[idx];
     });
+  }
+
+  async saveInboxRun(run) {
+    return this._enqueue(async () => {
+      const data = await readJsonOrDefault(this.inboxRunsFile, { runs: [] });
+      const runs = Array.isArray(data.runs) ? data.runs : [];
+      const record = {
+        id: run.id || `inbox_${randomUUID().slice(0, 8)}`,
+        ...run,
+        createdAt: run.createdAt || new Date().toISOString()
+      };
+      runs.unshift(record);
+      await atomicWriteJson(this.inboxRunsFile, { runs: runs.slice(0, 30) });
+      return record;
+    });
+  }
+
+  async listInboxRuns(limit = 10) {
+    const data = await readJsonOrDefault(this.inboxRunsFile, { runs: [] });
+    const runs = Array.isArray(data.runs) ? data.runs : [];
+    return runs.slice(0, limit);
+  }
+
+  async _readJsonl(filePath) {
+    try {
+      const raw = await readFile(filePath, 'utf8');
+      return raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(line => {
+        try { return JSON.parse(line); } catch { return null; }
+      }).filter(Boolean);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return [];
+      throw err;
+    }
+  }
+
+  async _atomicWriteJsonl(filePath, rows) {
+    await mkdir(path.dirname(filePath), { recursive: true });
+    const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    const body = rows.map(r => JSON.stringify(r)).join('\n') + (rows.length > 0 ? '\n' : '');
+    await writeFile(tmpPath, body, 'utf8');
+    await rename(tmpPath, filePath);
+  }
+
+  async upsertIdentityRecord(record) {
+    return this._enqueue(async () => {
+      const rows = await this._readJsonl(this.identityFile);
+      const now = new Date().toISOString();
+      const key = `${record.platform || 'local'}::${record.platformId || record.resumeId || record.candidateId || ''}`;
+      const idx = rows.findIndex(r =>
+        (record.candidateId && r.candidateId === record.candidateId) ||
+        (key && `${r.platform || 'local'}::${r.platformId || r.resumeId || r.candidateId || ''}` === key)
+      );
+      const next = {
+        ...(idx >= 0 ? rows[idx] : {}),
+        ...record,
+        updatedAt: now
+      };
+      if (idx >= 0) rows[idx] = next;
+      else rows.push(next);
+      await this._atomicWriteJsonl(this.identityFile, rows);
+      return next;
+    });
+  }
+
+  async listIdentityRecords() {
+    return this._readJsonl(this.identityFile);
+  }
+
+  async listPushLedger() {
+    return this._readJsonl(this.pushLedgerFile);
+  }
+
+  async rebuildIndexQueue() {
+    return this._enqueue(async () => {
+      const [candidates, identities, pushed] = await Promise.all([
+        this.listCandidates(),
+        this._readJsonl(this.identityFile),
+        this._readJsonl(this.pushLedgerFile)
+      ]);
+      const idMap = new Map(identities.map(r => [r.candidateId, r]));
+      const pushedSet = new Set(pushed.map(p => p.idempotencyKey).filter(Boolean));
+      const queue = [];
+      for (const c of candidates) {
+        const assetPath = c.resumeAsset?.filePath || c.filePath || '';
+        const assetHash = c.resumeAsset?.fileHash || '';
+        const eligible = c.decision === 'recommend' || c.intentStatus === 'interested';
+        if (!eligible || !assetPath) continue;
+        const ident = idMap.get(c.id) || {};
+        const idemKey = `${c.source || 'local'}::${assetHash || c.id}::${c.roleId || ''}`;
+        queue.push({
+          candidateId: c.id,
+          roleId: c.roleId,
+          roleName: c.roleName,
+          name: c.name,
+          platform: c.source || 'local',
+          platformId: ident.platformId || c.platformCandidateId || '',
+          resumeId: ident.resumeId || c.platformMeta?.resumeId || '',
+          filePath: assetPath,
+          fileHash: assetHash,
+          idempotencyKey: idemKey,
+          pushedToAts: pushedSet.has(idemKey),
+          updatedAt: new Date().toISOString()
+        });
+      }
+      await this._atomicWriteJsonl(this.indexQueueFile, queue);
+      return queue;
+    });
+  }
+
+  async savePreviewImage(candidateName, sourcePath) {
+    await this.init();
+    const safeName = String(candidateName || 'boss').replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '_').slice(0, 32) || 'boss';
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const buf = await readFile(sourcePath);
+    const hash8 = createHash('sha256').update(buf).digest('hex').slice(0, 8);
+    const destName = `${stamp}_boss_${safeName}_${hash8}.png`;
+    const destPath = path.join(this.resumesPreviewDir, destName);
+    await copyFile(sourcePath, destPath);
+    return { filePath: destPath, fileHash: createHash('sha256').update(buf).digest('hex'), fileName: destName };
+  }
+
+  async computeNavCounts() {
+    const [roles, candidates, inboxRuns, indexQueue] = await Promise.all([
+      this.listRoles(),
+      this.listCandidates(),
+      this.listInboxRuns(1),
+      this._readJsonl(this.indexQueueFile)
+    ]);
+    const latestRun = inboxRuns[0] || null;
+    const step1Inbox = latestRun
+      ? (latestRun.items || []).filter(i => i.category === 'delivery' || i.category === 'greet_reply').length
+      : 0;
+    const step2RolesOpen = roles.filter(r => r.status === 'open').length;
+    const step3PendingGreet = candidates.filter(c => c.decision === 'recommend' && c.greetStatus === 'pending' && c.source !== 'local').length;
+    const step3RetryGreet = candidates.filter(c => c.greetStatus === 'verify_failed' || c.greetStatus === 'failed').length;
+    const step4NeedAsset = candidates.filter(c => (c.decision === 'recommend' || c.intentStatus === 'interested') && !(c.resumeAsset?.filePath || c.filePath)).length;
+    const step4ReadyQueue = indexQueue.length;
+    return {
+      step1Inbox,
+      step2RolesOpen,
+      step3PendingGreet,
+      step3RetryGreet,
+      step4NeedAsset,
+      step4ReadyQueue
+    };
+  }
+
+  async computeStatsSummary({ window = 'today', roleId = '' } = {}) {
+    const [roles, candidates, pushed] = await Promise.all([
+      this.listRoles(),
+      this.listCandidates(roleId ? { roleId } : {}),
+      this._readJsonl(this.pushLedgerFile)
+    ]);
+    const now = Date.now();
+    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const weekCutoff = now - 7 * 24 * 60 * 60 * 1000;
+
+    const inWindow = (iso) => {
+      if (window === 'all') return true;
+      const s = String(iso || '');
+      if (window === 'today') return s.startsWith(todayPrefix);
+      if (window === 'week') {
+        const ts = Date.parse(s);
+        return Number.isFinite(ts) && ts >= weekCutoff;
+      }
+      return true;
+    };
+
+    const filtered = candidates.filter(c => inWindow(c.createdAt || c.updatedAt));
+    const pushedCountByRole = new Map();
+    for (const p of pushed) {
+      if (!inWindow(p.pushedAt || p.createdAt)) continue;
+      pushedCountByRole.set(p.roleId, (pushedCountByRole.get(p.roleId) || 0) + 1);
+    }
+
+    const buildMetrics = (list, rId = null) => {
+      const deliveries = list.filter(c => c.inboxCategory === 'delivery' || c.source === 'local').length;
+      const passed = list.filter(c => c.decision === 'recommend').length;
+      const rejected = list.filter(c => c.decision === 'reject').length;
+      const greeted = list.filter(c => c.greetStatus === 'sent').length;
+      const interested = list.filter(c => c.intentStatus === 'interested' || c.inboxCategory === 'greet_reply').length;
+      const collected = list.filter(c => Boolean(c.resumeAsset?.filePath || c.filePath)).length;
+      const pushedAts = rId ? (pushedCountByRole.get(rId) || 0) : Array.from(pushedCountByRole.values()).reduce((a, b) => a + b, 0);
+      return { total: list.length, deliveries, passed, rejected, greeted, interested, collected, pushedAts };
+    };
+
+    const byRole = roles
+      .filter(r => !roleId || r.id === roleId)
+      .map(r => {
+        const roleList = filtered.filter(c => c.roleId === r.id);
+        const kwSet = new Set([
+          ...(r.searchKeywords || []),
+          ...(r.keywordGroups?.ability || []),
+          ...(r.keywordGroups?.tools || []),
+          ...(r.keywordGroups?.product || []),
+          ...(r.keywordGroups?.jargon || [])
+        ].filter(Boolean));
+        const hardRulesSummary = [
+          r.hardRules?.city,
+          r.hardRules?.minDegree && r.hardRules.minDegree !== '不限' ? r.hardRules.minDegree : '',
+          r.hardRules?.degreePolicy?.schoolTier && r.hardRules.degreePolicy.schoolTier !== '不限' ? r.hardRules.degreePolicy.schoolTier : '',
+          r.hardRules?.maxAge ? `≤${r.hardRules.maxAge}岁` : '',
+          r.hardRules?.salaryRange
+        ].filter(Boolean).join(' · ');
+
+        return {
+          roleId: r.id,
+          roleName: r.name,
+          priority: r.priority || 'normal',
+          dailyTarget: r.dailyTarget || 20,
+          hardRulesSummary,
+          ...buildMetrics(roleList, r.id),
+          layers: {
+            l1Hard: roleList.filter(c => c.screenLayer === 'L1_hard_filter').length,
+            l2Card: roleList.filter(c => c.screenLayer === 'L2_card').length,
+            l2Detail: roleList.filter(c => c.screenLayer === 'L2_detail_text' || c.screenLayer === 'L2_detail_vision').length,
+            l3StrictReject: roleList.filter(c => c.decision === 'reject' && c.screenLayer !== 'L1_hard_filter').length
+          },
+          keywords: {
+            totalConfigured: kwSet.size,
+            targetCompanies: r.targetCompanies || [],
+            targetHits: roleList.filter(c => Boolean(c.targetCompanyHit)).map(c => ({ name: c.name, company: c.targetCompanyHit }))
+          },
+          platforms: {
+            boss: {
+              total: roleList.filter(c => c.source === 'boss').length,
+              passed: roleList.filter(c => c.source === 'boss' && c.decision === 'recommend').length,
+              greeted: roleList.filter(c => c.source === 'boss' && c.greetStatus === 'sent').length
+            },
+            liepin: {
+              total: roleList.filter(c => c.source === 'liepin').length,
+              passed: roleList.filter(c => c.source === 'liepin' && c.decision === 'recommend').length,
+              greeted: roleList.filter(c => c.source === 'liepin' && c.greetStatus === 'sent').length
+            },
+            local: {
+              total: roleList.filter(c => c.source === 'local').length,
+              passed: roleList.filter(c => c.source === 'local' && c.decision === 'recommend').length
+            }
+          }
+        };
+      });
+
+    return {
+      window,
+      overall: buildMetrics(filtered),
+      byRole
+    };
   }
 
   async saveUploadedFile(originalName, buffer) {

@@ -49,7 +49,7 @@ export function detectRiskSignal(platform, text) {
   return null;
 }
 
-export async function defaultExecBoss(args, { timeoutMs = 45000, allowForeground = false, autoRecoverWedged = true } = {}) {
+export async function defaultExecBoss(args, { timeoutMs = 90000, allowForeground = false, autoRecoverWedged = true } = {}) {
   const runOnce = async () => {
     try {
       const { stdout, stderr } = await execFileAsync('boss', args, {
@@ -372,7 +372,12 @@ export function buildBossSearchFilterArgs(hardRules = {}) {
   };
   if (degreeRangeMap[minDegree]) {
     args.push('--degree-range', degreeRangeMap[minDegree]);
-    if (minDegree === '统招本科') {
+    const tier = String(hardRules.degreePolicy?.schoolTier || '').trim();
+    if (tier === '985') {
+      args.push('--school', '985');
+    } else if (tier === '211及以上') {
+      args.push('--school', '211');
+    } else if (minDegree === '统招本科') {
       args.push('--school', '统招本科');
     }
   }
@@ -481,4 +486,209 @@ export async function greetBossCandidate({ candidate, role, execCli = defaultExe
     throw new Error(`BOSS 打招呼失败：${(res.stderr || res.stdout || '未知错误').slice(0, 200)}`);
   }
   return { ok: true, skipped: false, message: '已向 BOSS 发出打招呼请求', raw: res.stdout.trim().slice(0, 200) };
+}
+
+/**
+ * 解析 boss list / boss list --unread 输出
+ * 提取顶部未读角标总数（若有）以及每条会话的序号、姓名、未读数、岗位、消息摘要与时间。
+ */
+export function parseBossChatListOutput(stdout) {
+  const raw = String(stdout || '');
+  const badgeMatch = raw.match(/其中\s*(\d+)\s*人有未读/)
+    || raw.match(/(?:未读(?:消息|会话)?|角标)[:：\s]*(\d+)/)
+    || raw.match(/共\s*(\d+)\s*条未读/);
+  const badgeCount = badgeMatch ? Number.parseInt(badgeMatch[1], 10) : null;
+
+  const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const items = [];
+  const ITEM_RE = /^(?:[-•]\s*)?(?:#|\[)?(\d{1,3})(?:\]|\.|、)\s*(.+)$/;
+
+  for (const line of lines) {
+    const m = line.match(ITEM_RE);
+    if (!m) continue;
+    const index = Number.parseInt(m[1], 10);
+    const body = m[2].trim();
+    const parts = body.split(/\s*[|｜]\s*/).map(s => s.trim()).filter(Boolean);
+    if (parts.length === 0) continue;
+
+    const rawName = parts[0].replace(/\s*[\(（]未读\s*\d+[\)）]/g, '').trim();
+    const name = rawName.replace(/\s*\(.*?\)\s*/g, '').replace(/\s*（.*?）\s*/g, '').trim();
+    if (!name || name.length > 24) continue;
+
+    const unreadMatch = body.match(/未读[:：\s]*(\d+)/) || body.match(/\[(\d+)\s*未读\]/);
+    const unreadCount = unreadMatch ? Number.parseInt(unreadMatch[1], 10) : (/\b未读\b/.test(body) ? 1 : 0);
+    const explicitJob = parts.find(p => /^(?:岗位|职位)[:：]/.test(p));
+    const implicitJob = (!explicitJob && parts[1] && !/^(?:未读|时间|消息|最新|内容)[:：]/.test(parts[1])) ? parts[1] : '';
+    const jobTitle = (explicitJob ? explicitJob.replace(/^(?:岗位|职位)[:：]\s*/, '') : implicitJob).trim();
+    const msgPart = parts.find(p => /^(?:消息|最新|内容)[:：]/.test(p)) || parts[parts.length - 1] || '';
+    const timePart = (parts.find(p => /^(?:时间)[:：]/.test(p)) || parts.find(p => /\d{1,2}:\d{2}|昨天|前天|\d+月\d+日|\d{4}-\d{2}-\d{2}/.test(p)) || '')
+      .replace(/^时间[:：]\s*/, '').trim();
+
+    items.push({
+      platform: 'boss',
+      index,
+      name,
+      unreadCount,
+      jobTitle,
+      lastMessage: msgPart.replace(/^(?:消息|最新|内容)[:：]\s*/, '').trim(),
+      lastTime: timePart,
+      rawLine: line
+    });
+  }
+
+  return {
+    badgeCount: badgeCount !== null ? badgeCount : items.filter(i => i.unreadCount > 0).length,
+    items
+  };
+}
+
+export async function fetchBossUnreadInbox({ execCli = defaultExecBoss } = {}) {
+  const res = await execCli(['list', '--unread'], { timeoutMs: 75000, allowForeground: false });
+  const combined = `${res.stdout}\n${res.stderr}`;
+  const risk = detectRiskSignal('BOSS直聘', combined);
+  if (risk) throw risk;
+  if (!res.ok) {
+    throw new Error(`读取 BOSS 未读列表失败：${(res.stderr || res.stdout || '未知错误').slice(0, 200)}`);
+  }
+  const parsed = parseBossChatListOutput(res.stdout);
+  // --unread 列表里未显式标未读数的行默认视为至少 1 条未读
+  const items = parsed.items.map(it => ({ ...it, unreadCount: it.unreadCount || 1 }));
+  return {
+    platform: 'boss',
+    badgeCount: parsed.badgeCount || items.length,
+    items,
+    rawStdout: res.stdout
+  };
+}
+
+export async function fetchBossRecentChats({ execCli = defaultExecBoss } = {}) {
+  const res = await execCli(['list'], { timeoutMs: 75000, allowForeground: false });
+  const combined = `${res.stdout}\n${res.stderr}`;
+  const risk = detectRiskSignal('BOSS直聘', combined);
+  if (risk) throw risk;
+  if (!res.ok) {
+    throw new Error(`读取 BOSS 全部会话列表失败：${(res.stderr || res.stdout || '未知错误').slice(0, 200)}`);
+  }
+  const parsed = parseBossChatListOutput(res.stdout);
+  return {
+    platform: 'boss',
+    badgeCount: parsed.badgeCount,
+    items: parsed.items,
+    rawStdout: res.stdout
+  };
+}
+
+export async function readBossChatHistory({ name, index = null, unread = false, execCli = defaultExecBoss }) {
+  const chatArgs = ['chat'];
+  if (name) chatArgs.push(name);
+  if (index) chatArgs.push('--index', String(index));
+  if (unread) chatArgs.push('--unread');
+  chatArgs.push('--strict');
+
+  const openRes = await execCli(chatArgs, { timeoutMs: 30000 });
+  const openCombined = `${openRes.stdout}\n${openRes.stderr}`;
+  const openRisk = detectRiskSignal('BOSS直聘', openCombined);
+  if (openRisk) throw openRisk;
+  if (!openRes.ok) {
+    return { ok: false, historyText: '', message: (openRes.stderr || openRes.stdout || '').slice(0, 180) };
+  }
+
+  const histRes = await execCli(['action', 'history'], { timeoutMs: 30000 });
+  const histCombined = `${histRes.stdout}\n${histRes.stderr}`;
+  const histRisk = detectRiskSignal('BOSS直聘', histCombined);
+  if (histRisk) throw histRisk;
+  return {
+    ok: histRes.ok,
+    historyText: String(histRes.stdout || '').trim(),
+    message: histRes.ok ? '已读取聊天记录' : (histRes.stderr || '').slice(0, 180)
+  };
+}
+
+export function extractSavedPngPath(text) {
+  const raw = String(text || '');
+  const prefixed = raw.match(/(?:简历预览截图(?:已保存)?|在线简历(?:截图)?|保存路径|截图路径)[:：]\s*(.+?\.png)\s*$/im);
+  if (prefixed && prefixed[1]) return prefixed[1].trim();
+  const fallback = raw.match(/((?:\/|[A-Za-z]:\\)[^\r\n"'`<>|]+?\.png)/i);
+  return fallback ? fallback[1].trim() : '';
+}
+
+export async function previewBossResume({ candidate, execCli = defaultExecBoss }) {
+  const name = String(candidate?.name || '').trim();
+  if (!name) return { ok: false, imagePath: '', message: '缺少候选人姓名' };
+  const args = ['preview', name];
+  if (candidate?.platformMeta?.index) {
+    args.push('--index', String(candidate.platformMeta.index));
+  }
+  const res = await execCli(args, { timeoutMs: 75000, allowForeground: true });
+  const combined = `${res.stdout}\n${res.stderr}`;
+  const risk = detectRiskSignal('BOSS直聘', combined);
+  if (risk) throw risk;
+  const imagePath = extractSavedPngPath(combined);
+  if (!res.ok || !imagePath) {
+    return { ok: false, imagePath: '', message: (res.stderr || res.stdout || '未获取到在线简历截图').slice(0, 200) };
+  }
+  return { ok: true, imagePath, message: '已截取在线简历 PNG' };
+}
+
+export async function collectBossOnlineResume({ name, execCli = defaultExecBoss }) {
+  if (!name) throw new Error('缺少候选人姓名，无法从会话取在线简历');
+  const openRes = await execCli(['chat', name, '--strict'], { timeoutMs: 30000, allowForeground: true });
+  const openRisk = detectRiskSignal('BOSS直聘', `${openRes.stdout}\n${openRes.stderr}`);
+  if (openRisk) throw openRisk;
+  if (!openRes.ok) {
+    return { ok: false, imagePath: '', message: `未能打开 ${name} 的会话` };
+  }
+  const res = await execCli(['action', 'resume'], { timeoutMs: 45000, allowForeground: true });
+  const combined = `${res.stdout}\n${res.stderr}`;
+  const risk = detectRiskSignal('BOSS直聘', combined);
+  if (risk) throw risk;
+  const imagePath = extractSavedPngPath(combined);
+  if (!res.ok || !imagePath) {
+    return { ok: false, imagePath: '', message: (res.stderr || res.stdout || '未获取到在线简历图片').slice(0, 200) };
+  }
+  return { ok: true, imagePath, message: '已从会话获取在线简历 PNG' };
+}
+
+export async function requestBossAttachmentResume({ name, execCli = defaultExecBoss }) {
+  const openRes = await execCli(['chat', name, '--strict'], { timeoutMs: 30000 });
+  const openRisk = detectRiskSignal('BOSS直聘', `${openRes.stdout}\n${openRes.stderr}`);
+  if (openRisk) throw openRisk;
+  if (!openRes.ok) throw new Error(`未能打开 ${name} 的会话`);
+  const res = await execCli(['action', 'request-attachment-resume'], { timeoutMs: 30000 });
+  const risk = detectRiskSignal('BOSS直聘', `${res.stdout}\n${res.stderr}`);
+  if (risk) throw risk;
+  if (!res.ok) throw new Error(`求简历失败：${(res.stderr || res.stdout || '').slice(0, 180)}`);
+  return { ok: true, message: '已向对方发送「求简历」请求' };
+}
+
+export async function favoriteBossCandidate({ candidate, remove = false, execCli = defaultExecBoss }) {
+  const args = ['favorite'];
+  if (candidate?.name) args.push(candidate.name);
+  if (candidate?.platformMeta?.index) {
+    args.push('--index', String(candidate.platformMeta.index));
+  }
+  if (remove) args.push('--remove');
+
+  const res = await execCli(args, { timeoutMs: 30000 });
+  const combined = `${res.stdout}\n${res.stderr}`;
+  const risk = detectRiskSignal('BOSS直聘', combined);
+  if (risk) throw risk;
+  if (!res.ok) {
+    throw new Error(`BOSS 收藏操作失败：${(res.stderr || res.stdout || '未知错误').slice(0, 200)}`);
+  }
+  return { ok: true, message: remove ? '已取消 BOSS 收藏' : '已加入 BOSS 收藏牛人' };
+}
+
+export async function listBossFavorites({ execCli = defaultExecBoss } = {}) {
+  const res = await execCli(['favorite', '--list'], { timeoutMs: 35000 });
+  const combined = `${res.stdout}\n${res.stderr}`;
+  const risk = detectRiskSignal('BOSS直聘', combined);
+  if (risk) throw risk;
+  if (!res.ok) {
+    throw new Error(`读取 BOSS 收藏列表失败：${(res.stderr || res.stdout || '未知错误').slice(0, 200)}`);
+  }
+  return {
+    candidates: parseBossListOutput(res.stdout, 'favorite'),
+    rawStdout: res.stdout
+  };
 }
