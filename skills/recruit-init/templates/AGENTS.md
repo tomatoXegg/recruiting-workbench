@@ -38,13 +38,21 @@
 - **一天的招聘用一个新会话跑完**；别在一个会话里连跑多天。梳理岗位也是一岗一个会话。
 - 简历原文、搜索结果 JSON 会快速堆满上下文——会话变长后判断力会下降。感觉变钝时：
   **先把台账、日报和事项处理记录落盘，再开新会话接着干**。台账／日报／搜索词卡片及跨轮事项记录承接跨会话记忆，没写进文件的判断等于丢失。
-- **渐进加载，不背历史冷日志**：
-  - 新会话开工只读热态 `CONTEXT.md` + 本文件，并按 `skills/recruit-board/references/decisions.md` 读取未解决事项和待执行动作。
-  - 日常工作不读 `docs/CHANGELOG.md` 与 `01-jd/_internal/logs/`；处理单个岗位时，优先运行 `node skills/recruit-board/scripts/role-context.mjs --workspace "<workspace>" --role "<role_id或岗位名>"`（或按 `CONTEXT.md` 的 `对内档案` 指针只读目标岗位），不把无关岗位载入上下文。
+- **渐进加载与单岗聚焦，不背历史冷日志**：
+  - `CONTEXT.md` 是极简总控开关（单岗聚焦：同一时间默认仅 1 个岗位为 `在招`，切换走 `node skills/recruit-board/scripts/workspace.mjs focus --workspace "<workspace>" --role "<role_id>"`；单岗规则全写在各自 `01-jd/_internal/<slug>.md` 的 `## 单岗硬条件表`，严禁堆进 `CONTEXT.md`）。
+  - `CONTEXT.md` 第七节「待定决策清单」**必须保持为空**；所有待拍板事项统一走 `decisions.mjs register`（旧条目用 `workspace.mjs clean-context` 一键清理迁出）。
+  - 日常工作不读 `docs/CHANGELOG.md` 与 `01-jd/_internal/logs/`；处理单个岗位时，**必须**运行 `node skills/recruit-board/scripts/role-context.mjs --workspace "<workspace>" --role "<role_id或岗位名>" --mode brief --require-ready` 加载精简单岗包，不把无关岗位载入上下文。
+- **硬脚本门禁（前一步不做，后一步直接拦截报错，严禁绕过）**：
+  - 寻源/初筛前门禁：`node skills/recruit-board/scripts/daily-gate.mjs check-step --workspace "<workspace>" --target-step sourcing --role "<role_id>"`
+  - 打招呼前硬门禁：`node skills/recruit-board/scripts/daily-gate.mjs precheck-greet --workspace "<workspace>" --role "<role_id>" --name "<姓名>" --auth "<本轮用户授权原话>"`（未初筛写「初筛通过」直接拦截）
+  - 打招呼后原子落盘：`node skills/recruit-board/scripts/daily-gate.mjs commit-greet --workspace "<workspace>" --role "<role_id>" --name "<姓名>" --verified-session "<平台会话回读证据>" --run "<runId>"`
+  - 日报由台账自动生成（禁止手算数字）：`node skills/recruit-board/scripts/report.mjs generate --workspace "<workspace>" --date "YYYY-MM-DD" --role "<role_id>" --run "<runId>"`
+  - 一键回填搜索词热卡与冷日志：`node skills/recruit-board/scripts/keywords.mjs backfill --workspace "<workspace>" --role "<role_id>" --round "R1" --valid "<有效词>" --run "<runId>"`
+  - 收尾关单门禁：`node skills/recruit-board/scripts/daily-gate.mjs check-step --workspace "<workspace>" --target-step complete --role "<role_id>" --run "<runId>" --date "YYYY-MM-DD"`
 - **结构化写入走确定性 CLI，不手拼表格和 CSV**：
-  - 修改岗位表或状态：`node skills/recruit-board/scripts/roles.mjs set-status` 或 `upsert`（自动记录 `最近变更` 并追加 `docs/CHANGELOG.md`）。
-  - 查询与写入台账：`node skills/recruit-board/scripts/ledger.mjs lookup` 与 `upsert`（先用 `ledger.mjs statuses` 核对标准状态，不手改 CSV 行）。
-  - 每次修改 `CONTEXT.md` 后运行 `node skills/recruit-board/scripts/workspace.mjs validate --workspace "<workspace>"` 校验结构与体积上限。
+  - 修改岗位表或状态：`node skills/recruit-board/scripts/roles.mjs set-status` / `upsert`，或 `workspace.mjs focus`（单岗切换）。
+  - 查询与写入台账：`node skills/recruit-board/scripts/ledger.mjs lookup` / `upsert` / `batch-upsert` / `stats`（未梳理岗位的收件箱来件加 `--inbox` 暂存入账，不建散落 md 文件）。
+  - 每次修改 `CONTEXT.md` 后运行 `node skills/recruit-board/scripts/workspace.mjs validate --workspace "<workspace>" --single-role --forbid-pending` 校验结构、单岗聚焦与零待办堆积。
 - 用户在普通聊天中回答、暂缓或修订旧事项时，走同一事项入口，不要求原任务仍在运行，也不伪造新招聘任务。确认范围不清先消歧；明确答复记录后按实际需要同步标准、台账和档案，资料未更新不能报成已经生效。
 
 ## 规则优先级

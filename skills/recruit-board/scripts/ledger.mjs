@@ -18,12 +18,14 @@ import {
   decodeUTF8Strict,
   ensureSafeDirectory as ensureWorkspaceDirectory,
   readSafeWorkspaceFile,
+  readWorkspaceInputJSON,
   withWorkspaceLock,
   WORKSPACE_LOCK_FILES,
   writeAtomicFile
 } from './workspace-io.mjs';
 
 const CONTACTED_STAGES = new Set(['talking', 'decision', 'interview', 'offer', ...TERMINAL_STAGE_IDS]);
+const INBOX_ALLOWED_STATUSES = new Set(['未初筛', '待初筛', '待确认']);
 
 const ledgerError = (code, message, status = 400, exitCode = 1) =>
   Object.assign(new Error(message), { code, status, exitCode });
@@ -279,6 +281,27 @@ export async function lookupCandidates({ workspace, name, role } = {}) {
   };
 }
 
+function resolveRoleOrInbox(query, roleIndex, { inbox = false, status = '' } = {}) {
+  try {
+    return { targetRole: resolveRole(query, roleIndex), unconfiguredInbox: false };
+  } catch (error) {
+    if (!inbox || error.code !== 'LEDGER_ROLE_UNKNOWN') throw error;
+    const trimmed = typeof query === 'string' ? query.trim() : '';
+    if (!trimmed) throw error;
+    if (!INBOX_ALLOWED_STATUSES.has(status)) {
+      throw ledgerError(
+        'LEDGER_INBOX_STATUS_FORBIDDEN',
+        `未梳理岗位「${trimmed}」仅允许以「未初筛 / 待初筛 / 待确认」暂存入账，禁止写入「${status}」`,
+        400
+      );
+    }
+    return {
+      targetRole: { roleId: null, canonicalRole: trimmed, status: null, priority: null },
+      unconfiguredInbox: true
+    };
+  }
+}
+
 export async function upsertCandidate({
   workspace,
   role,
@@ -291,6 +314,7 @@ export async function upsertCandidate({
   note,
   replaceNote = false,
   forceUpdate = false,
+  inbox = false,
   dryRun = false
 } = {}) {
   const root = await resolveSafeWorkspace(workspace);
@@ -309,14 +333,19 @@ export async function upsertCandidate({
   }
 
   const roleIndex = await loadRoleIndex(root, { requireContext: true });
-  const targetRole = resolveRole(role, roleIndex);
+  const { targetRole, unconfiguredInbox } = resolveRoleOrInbox(role, roleIndex, { inbox, status: trimmedStatus });
 
   const optionalString = value => (value === undefined || value === null ? undefined : String(value).trim());
   const nextBg = optionalString(bg);
   const nextRating = optionalString(rating);
   const nextRound = optionalString(round);
   const nextResume = optionalString(resume);
-  const nextNote = optionalString(note);
+  const rawNextNote = optionalString(note);
+  const nextNote = unconfiguredInbox
+    ? (rawNextNote
+      ? (rawNextNote.includes('[未梳理岗暂存]') ? rawNextNote : `[未梳理岗暂存] ${rawNextNote}`)
+      : '[未梳理岗暂存]')
+    : rawNextNote;
 
   const execute = async () => {
     const ledger = await readLedgerRows(root);
@@ -495,16 +524,217 @@ export async function upsertCandidate({
   });
 }
 
+export async function readLedgerEntries(workspace) {
+  const root = await resolveSafeWorkspace(workspace);
+  const roleIndex = await loadRoleIndex(root, { requireContext: false });
+  const ledger = await readLedgerRows(root);
+  const entries = ledger.rows.map((cells, idx) => formatMatchRow(cells, idx + 2, roleIndex));
+  return { root, roleIndex, exists: ledger.exists, entries };
+}
+
+export async function getLedgerStats({ workspace, role, roundPrefix } = {}) {
+  const { roleIndex, entries } = await readLedgerEntries(workspace);
+  const targetRole = role ? resolveRole(role, roleIndex) : null;
+  const prefix = typeof roundPrefix === 'string' && roundPrefix.trim() ? roundPrefix.trim() : null;
+
+  const filtered = entries.filter(item => {
+    if (targetRole && item.canonicalRole !== targetRole.canonicalRole) return false;
+    if (prefix && !item.round.startsWith(prefix)) return false;
+    return true;
+  });
+
+  const byStatus = {};
+  const byStage = {};
+  const byRole = {};
+  const transientUnscreened = [];
+  const pendingConfirm = [];
+  const greeted = [];
+
+  for (const item of filtered) {
+    byStatus[item.status] = (byStatus[item.status] ?? 0) + 1;
+    byStage[item.stage] = (byStage[item.stage] ?? 0) + 1;
+    byRole[item.canonicalRole] = (byRole[item.canonicalRole] ?? 0) + 1;
+    if (item.status === '未初筛' || item.status === '待初筛') transientUnscreened.push(item);
+    if (item.status === '待确认') pendingConfirm.push(item);
+    if (item.status === '已打招呼' || item.status === '已回复') greeted.push(item);
+  }
+
+  return {
+    totalRows: entries.length,
+    matchedRows: filtered.length,
+    filter: {
+      roleId: targetRole?.roleId ?? null,
+      canonicalRole: targetRole?.canonicalRole ?? null,
+      roundPrefix: prefix
+    },
+    byStatus,
+    byStage,
+    byRole,
+    transientUnscreenedCount: transientUnscreened.length,
+    pendingConfirmCount: pendingConfirm.length,
+    greetedCount: greeted.length,
+    transientUnscreened: transientUnscreened.map(i => ({ name: i.name, role: i.canonicalRole, status: i.status, round: i.round })),
+    pendingConfirm: pendingConfirm.map(i => ({ name: i.name, role: i.canonicalRole, status: i.status, round: i.round, note: i.note }))
+  };
+}
+
+export async function batchUpsertCandidates({ workspace, items, dryRun = false } = {}) {
+  const root = await resolveSafeWorkspace(workspace);
+  if (!Array.isArray(items) || items.length === 0) {
+    throw ledgerError('LEDGER_INPUT_INVALID', 'batch-upsert 需要非空的 items 数组', 400);
+  }
+  const roleIndex = await loadRoleIndex(root, { requireContext: true });
+
+  const execute = async () => {
+    const ledger = await readLedgerRows(root);
+    let workingRows = ledger.rows.map(row => [...row]);
+    const results = [];
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx];
+      if (!item || typeof item !== 'object') {
+        throw ledgerError('LEDGER_INPUT_INVALID', `items[${idx}] 必须是对象`, 400);
+      }
+      const candidateName = typeof item.name === 'string' ? item.name.trim() : '';
+      if (!candidateName) {
+        throw ledgerError('LEDGER_INPUT_INVALID', `items[${idx}] 缺少非空 name`, 400);
+      }
+      const trimmedStatus = typeof item.status === 'string' ? item.status.trim() : '';
+      if (!CANONICAL_LEDGER_STATUSES.includes(trimmedStatus)) {
+        throw ledgerError('LEDGER_STATUS_INVALID', `items[${idx}] 无效状态「${trimmedStatus}」`, 400);
+      }
+      const roleArg = item.role ?? item.roleId;
+      const { targetRole, unconfiguredInbox } = resolveRoleOrInbox(roleArg, roleIndex, {
+        inbox: Boolean(item.inbox),
+        status: trimmedStatus
+      });
+      const optionalString = value => (value === undefined || value === null ? undefined : String(value).trim());
+      const nextBg = optionalString(item.bg);
+      const nextRating = optionalString(item.rating);
+      const nextRound = optionalString(item.round);
+      const nextResume = optionalString(item.resume);
+      const rawNote = optionalString(item.note);
+      const nextNote = unconfiguredInbox
+        ? (rawNote ? (rawNote.includes('[未梳理岗暂存]') ? rawNote : `[未梳理岗暂存] ${rawNote}`) : '[未梳理岗暂存]')
+        : rawNote;
+
+      const sameRoleMatches = [];
+      for (let i = 0; i < workingRows.length; i++) {
+        const formatted = formatMatchRow(workingRows[i], i + 2, roleIndex);
+        if (formatted.name === candidateName && formatted.canonicalRole === targetRole.canonicalRole) {
+          sameRoleMatches.push({ index: i, cells: workingRows[i], formatted });
+        }
+      }
+      if (sameRoleMatches.length > 1) {
+        throw ledgerError('LEDGER_DUPLICATE_EXISTS', `台账中已存在重复记录：${candidateName} / ${targetRole.canonicalRole}`, 409, 2);
+      }
+
+      if (sameRoleMatches.length === 1) {
+        const match = sameRoleMatches[0];
+        if (match.formatted.terminal && !item.forceUpdate) {
+          throw ledgerError('LEDGER_TERMINAL_BLOCKED', `候选人「${candidateName}」已处终态「${match.formatted.status}」，已阻止覆盖`, 409, 3);
+        }
+        const prev = match.cells;
+        let mergedNote = prev[8];
+        if (nextNote !== undefined) {
+          if (item.replaceNote || !prev[8].trim()) mergedNote = nextNote;
+          else if (nextNote) mergedNote = `${prev[8]}；${nextNote}`;
+        }
+        workingRows[match.index] = [
+          prev[0],
+          prev[1].trim(),
+          prev[2],
+          nextBg !== undefined ? nextBg : prev[3],
+          nextRating !== undefined ? nextRating : prev[4],
+          trimmedStatus,
+          nextRound !== undefined ? nextRound : prev[6],
+          nextResume !== undefined ? nextResume : prev[7],
+          mergedNote
+        ];
+        results.push({ action: 'update', name: candidateName, canonicalRole: targetRole.canonicalRole, status: trimmedStatus });
+      } else {
+        if (!nextBg) {
+          throw ledgerError('LEDGER_INPUT_INVALID', `items[${idx}] 新增候选人「${candidateName}」必须提供 bg`, 400);
+        }
+        let maxSeq = 0;
+        for (const row of workingRows) {
+          const parsedSeq = Number.parseInt(row[0].trim(), 10);
+          if (Number.isSafeInteger(parsedSeq) && parsedSeq > maxSeq) maxSeq = parsedSeq;
+        }
+        workingRows.push([
+          String(maxSeq + 1),
+          candidateName,
+          targetRole.canonicalRole,
+          nextBg,
+          nextRating ?? '',
+          trimmedStatus,
+          nextRound ?? '',
+          nextResume ?? '',
+          nextNote ?? ''
+        ]);
+        results.push({ action: 'insert', name: candidateName, canonicalRole: targetRole.canonicalRole, status: trimmedStatus });
+      }
+    }
+
+    const nextText = serializeCSV(LEDGER_COLUMNS, workingRows, { bom: ledger.bom, eol: ledger.eol });
+    const nextBytes = Buffer.from(nextText, 'utf8');
+    if (nextBytes.length > MAX_FILE_BYTES) {
+      throw ledgerError('LEDGER_FILE_TOO_LARGE', '写入后的台账超过文件大小上限', 422);
+    }
+    const verifiedRows = parseCSV(nextText);
+    if (verifiedRows.length !== workingRows.length) {
+      throw ledgerError('LEDGER_CSV_VERIFY_FAILED', '批量写入前 CSV 校验失败', 500);
+    }
+
+    let backup = null;
+    if (!dryRun) {
+      const sourcingDir = await ensureSafeDirectory(root, ['02-sourcing'], true);
+      const backupsDir = await ensureSafeDirectory(root, ['runtime', 'recruit-board', 'backups'], true);
+      if (ledger.originalBytes !== null) {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const backupFile = path.join(backupsDir, `dedup-ledger-${stamp}-${randomUUID()}.csv`);
+        const backupHandle = await open(backupFile, 'wx');
+        try {
+          await backupHandle.writeFile(ledger.originalBytes);
+          await backupHandle.sync();
+        } finally {
+          await backupHandle.close();
+        }
+        backup = path.relative(root, backupFile).split(path.sep).join('/');
+      }
+      await writeAtomicFile(path.join(sourcingDir, 'dedup-ledger.csv'), nextBytes, {
+        mode: ledger.mode ?? 0o600,
+        tempPrefix: '.dedup-ledger-batch'
+      });
+    }
+
+    return { ok: true, dryRun: Boolean(dryRun), processed: results.length, totalRows: workingRows.length, backup, results };
+  };
+
+  if (dryRun) return execute();
+  return withWorkspaceLock(root, WORKSPACE_LOCK_FILES.ledger, execute, {
+    lockedCode: 'LEDGER_LOCKED',
+    lockedMessage: '台账正在写入或存在未释放的锁，请稍后重试',
+    unsafeCode: 'WORKSPACE_PATH_UNSAFE',
+    unsafeStatus: 422,
+    exitCode: 1
+  });
+}
+
 const VALUE_FLAGS = {
   statuses: ['workspace'],
   lookup: ['workspace', 'name', 'role', 'role-id'],
-  upsert: ['workspace', 'role', 'role-id', 'name', 'status', 'bg', 'rating', 'round', 'resume', 'note']
+  upsert: ['workspace', 'role', 'role-id', 'name', 'status', 'bg', 'rating', 'round', 'resume', 'note'],
+  'batch-upsert': ['workspace', 'input-file'],
+  stats: ['workspace', 'role', 'role-id', 'round-prefix']
 };
 
 const BOOL_FLAGS = {
   statuses: [],
   lookup: [],
-  upsert: ['replace-note', 'force-update', 'dry-run']
+  upsert: ['replace-note', 'force-update', 'inbox', 'dry-run'],
+  'batch-upsert': ['dry-run'],
+  stats: []
 };
 
 function parseFlags(command, args) {
@@ -580,7 +810,28 @@ export async function ledgerCLI(argv) {
       note: flags.note,
       replaceNote: Boolean(flags['replace-note']),
       forceUpdate: Boolean(flags['force-update']),
+      inbox: Boolean(flags.inbox),
       dryRun: Boolean(flags['dry-run'])
+    });
+  }
+  if (command === 'batch-upsert') {
+    if (!flags['input-file']) throw ledgerError('LEDGER_INPUT_INVALID', 'batch-upsert 必须指定 --input-file', 400);
+    const root = await resolveSafeWorkspace(flags.workspace);
+    const payload = await readWorkspaceInputJSON(root, flags['input-file'], {
+      label: '批量台账输入文件',
+      code: 'LEDGER_INPUT_INVALID'
+    });
+    return batchUpsertCandidates({
+      workspace: root,
+      items: payload.items,
+      dryRun: Boolean(flags['dry-run'])
+    });
+  }
+  if (command === 'stats') {
+    return getLedgerStats({
+      workspace: flags.workspace,
+      role,
+      roundPrefix: flags['round-prefix']
     });
   }
   throw ledgerError('LEDGER_INPUT_INVALID', `未知子命令：${command ?? ''}`, 400);

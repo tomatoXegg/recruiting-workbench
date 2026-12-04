@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>简历初筛工作台</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">简</div>
+        <div>
+          <div class="brand-title">简历初筛工作台</div>
+          <div class="brand-sub">固定流程 · 本机运行</div>
+        </div>
+      </div>
+
+      <nav class="nav" id="main-nav">
+        <button class="nav-item active" data-page="screening">1. 初筛工作台</button>
+        <button class="nav-item" data-page="roles">2. 岗位与标准</button>
+        <button class="nav-item" data-page="ledger">3. 候选人台账</button>
+        <button class="nav-item" data-page="settings">4. 系统设置</button>
+      </nav>
+
+      <div class="sidebar-status">
+        <div class="status-title">本机连接状态</div>
+        <div class="status-row"><span>DeepSeek 模型</span><span id="status-llm" class="dot-pill muted">未配置</span></div>
+        <div class="status-row"><span>BOSS 直聘</span><span id="status-boss" class="dot-pill muted">检测中…</span></div>
+        <div class="status-row hidden"><span>猎聘</span><span id="status-liepin" class="dot-pill muted">暂未启用</span></div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <div id="toast-container" class="toast-container"></div>
+
+      <!-- 页面一：初筛工作台 -->
+      <section class="page active" id="page-screening">
+        <header class="page-header">
+          <div>
+            <h1>初筛工作台</h1>
+            <p class="subtitle">选好岗位 → 拉取平台或拖入本地简历 → 查看分组结果 → 勾选打招呼或导出 Excel</p>
+          </div>
+          <div class="role-picker-box">
+            <label for="active-role-select">当前岗位：</label>
+            <select id="active-role-select"></select>
+          </div>
+        </header>
+
+        <div id="no-role-guide" class="empty-card hidden">
+          <h3>还没有配置招聘岗位</h3>
+          <p>先去「岗位与标准」粘贴一段 JD，点一下「AI 自动提取」，2 分钟即可开始筛选。</p>
+          <button class="btn primary" id="btn-goto-roles">去新建第一个岗位</button>
+        </div>
+
+        <div id="screening-workspace">
+          <div class="action-bar card">
+            <div class="action-buttons">
+              <button class="btn primary" id="btn-open-boss-modal">拉取 BOSS 人选</button>
+              <button class="btn primary-outline hidden" id="btn-open-liepin-modal">拉取猎聘人选</button>
+              <label class="btn secondary file-btn">
+                上传本地简历 (PDF/DOCX/TXT)
+                <input type="file" id="local-file-input" multiple accept=".pdf,.docx,.txt,.md,.png,.jpg,.jpeg" hidden>
+              </label>
+            </div>
+            <div id="dropzone" class="dropzone">
+              也可以直接把多份简历文件拖拽到这里，自动按当前岗位初筛
+            </div>
+          </div>
+
+          <div id="job-banner" class="job-banner card hidden">
+            <div class="job-banner-top">
+              <div>
+                <strong id="job-title">任务进行中</strong>
+                <span id="job-status-badge" class="pill info">运行中</span>
+              </div>
+              <button class="btn danger-outline small" id="btn-cancel-job">停止任务</button>
+            </div>
+            <div class="progress-track">
+              <div id="job-progress-fill" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <div id="job-message" class="job-message">准备中...</div>
+          </div>
+
+          <div class="triage-tabs">
+            <button class="triage-tab active" data-decision="recommend">
+              推荐 <span class="count-badge green" id="count-recommend">0</span>
+            </button>
+            <button class="triage-tab" data-decision="maybe">
+              待定 <span class="count-badge amber" id="count-maybe">0</span>
+            </button>
+            <button class="triage-tab" data-decision="reject">
+              不符合 <span class="count-badge gray" id="count-reject">0</span>
+            </button>
+            <div class="triage-right">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="check-all-current"> 全选本页
+              </label>
+            </div>
+          </div>
+
+          <div id="candidate-cards" class="candidate-list"></div>
+
+          <div id="batch-bar" class="batch-bar hidden">
+            <div class="batch-info">已勾选 <strong id="selected-count">0</strong> 位候选人</div>
+            <div class="batch-actions">
+              <button class="btn primary" id="btn-batch-greet">给选中人批量打招呼</button>
+              <button class="btn secondary small" id="btn-mark-recommend">标为推荐</button>
+              <button class="btn secondary small" id="btn-mark-maybe">标为待定</button>
+              <button class="btn secondary small" id="btn-mark-reject">标为不符合</button>
+              <button class="btn secondary small" id="btn-export-selected">导出选中 Excel</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 页面二：岗位与标准 -->
+      <section class="page" id="page-roles">
+        <header class="page-header">
+          <div>
+            <h1>岗位与标准管理</h1>
+            <p class="subtitle">粘贴岗位 JD，点击「AI 自动提取」即可生成硬门槛与搜索词，告别复杂配置</p>
+          </div>
+          <button class="btn primary" id="btn-new-role">+ 新建岗位</button>
+        </header>
+
+        <div class="roles-layout">
+          <div class="roles-list card" id="roles-list"></div>
+
+          <form class="role-form card" id="role-form">
+            <div class="form-header">
+              <h2 id="role-form-title">新建岗位</h2>
+              <button type="button" class="btn danger-outline small hidden" id="btn-delete-role">删除岗位</button>
+            </div>
+            <input type="hidden" id="role-id">
+
+            <div class="form-row two-col">
+              <div class="field">
+                <label>岗位名称 *</label>
+                <input type="text" id="role-name" placeholder="例如：高级前端工程师" required>
+              </div>
+              <div class="field">
+                <label>招聘状态</label>
+                <select id="role-status">
+                  <option value="open">在招</option>
+                  <option value="paused">暂停</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="label-row">
+                <label>岗位 JD 全文</label>
+                <button type="button" class="btn primary-outline small" id="btn-extract-jd">AI 自动提取以下条件</button>
+              </div>
+              <textarea id="role-jd" rows="6" placeholder="直接粘贴完整岗位职责与任职要求..."></textarea>
+            </div>
+
+            <div class="section-divider">5 项基础硬门槛（选填，列表层直接生效）</div>
+            <div class="form-row three-col">
+              <div class="field">
+                <label>目标城市</label>
+                <input type="text" id="role-city" placeholder="如：深圳">
+              </div>
+              <div class="field">
+                <label>学历底线</label>
+                <select id="role-degree">
+                  <option value="不限">不限</option>
+                  <option value="大专">大专</option>
+                  <option value="本科">本科</option>
+                  <option value="统招本科">统招本科</option>
+                  <option value="硕士">硕士</option>
+                  <option value="博士">博士</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>薪资范围</label>
+                <input type="text" id="role-salary" placeholder="如：15-25K">
+              </div>
+            </div>
+
+            <div class="form-row three-col">
+              <div class="field">
+                <label>最低年限（年）</label>
+                <input type="number" id="role-min-years" min="0" max="40" placeholder="如：3">
+              </div>
+              <div class="field">
+                <label>最高年限（年）</label>
+                <input type="number" id="role-max-years" min="0" max="40" placeholder="留空表示不限">
+              </div>
+              <div class="field">
+                <label>年龄上限（岁）</label>
+                <input type="number" id="role-max-age" min="18" max="65" placeholder="如：35">
+              </div>
+            </div>
+
+            <div class="section-divider">搜索词与特别注意</div>
+            <div class="form-row two-col">
+              <div class="field">
+                <label>平台搜索关键词（逗号分隔）</label>
+                <input type="text" id="role-search-kw" placeholder="如：React, TypeScript, 前端">
+              </div>
+              <div class="field">
+                <label>简历必含关键词（选填，逗号分隔）</label>
+                <input type="text" id="role-must-kw" placeholder="如：React, Vue">
+              </div>
+            </div>
+
+            <div class="field">
+              <label>特别排除 / 注意事项（大白话填写）</label>
+              <textarea id="role-exclude" rows="2" placeholder="例如：不要外包驻场背景；一年内跳槽超过2次标风险"></textarea>
+            </div>
+
+            <div class="field">
+              <label>默认打招呼话术（支持 {姓名} 和 {岗位}）</label>
+              <textarea id="role-greet" rows="2"></textarea>
+            </div>
+
+            <div class="form-footer">
+              <button type="submit" class="btn primary">保存岗位标准</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- 页面三：候选人台账 -->
+      <section class="page" id="page-ledger">
+        <header class="page-header">
+          <div>
+            <h1>候选人台账与导出</h1>
+            <p class="subtitle">所有筛选过的人选自动去重归档，支持一键导出 Excel（UTF-8 CSV）发给业务复核</p>
+          </div>
+          <button class="btn primary" id="btn-export-ledger">一键导出 Excel (CSV)</button>
+        </header>
+
+        <div class="filter-bar card">
+          <select id="ledger-filter-role"><option value="">全部岗位</option></select>
+          <select id="ledger-filter-decision">
+            <option value="">全部结论</option>
+            <option value="recommend">推荐</option>
+            <option value="maybe">待定</option>
+            <option value="reject">不符合</option>
+          </select>
+          <select id="ledger-filter-source">
+            <option value="">全部来源</option>
+            <option value="boss">BOSS直聘</option>
+            <option value="local">本地上传</option>
+          </select>
+          <select id="ledger-filter-greet">
+            <option value="">全部打招呼状态</option>
+            <option value="pending">未打招呼</option>
+            <option value="sent">已打招呼</option>
+            <option value="failed">发送失败</option>
+          </select>
+          <input type="search" id="ledger-filter-query" placeholder="按姓名 / 现职 / 结论搜索...">
+          <button class="btn secondary" id="btn-ledger-refresh">筛选</button>
+        </div>
+
+        <div class="table-wrap card">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:32px;"><input type="checkbox" id="ledger-check-all" title="全选当前列表"></th>
+                <th>日期</th>
+                <th>岗位</th>
+                <th>姓名</th>
+                <th>来源</th>
+                <th>基础信息</th>
+                <th>结论</th>
+                <th>一句话结论</th>
+                <th>打招呼</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="ledger-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 页面四：系统设置 -->
+      <section class="page" id="page-settings">
+        <header class="page-header">
+          <div>
+            <h1>系统设置</h1>
+            <p class="subtitle">首次配置一次即可，所有数据与 Key 仅保存在本机目录：<code id="settings-data-dir"></code></p>
+          </div>
+        </header>
+
+        <div class="settings-grid">
+          <div style="display:flex;flex-direction:column;gap:16px;">
+            <form class="card settings-card" id="llm-form">
+              <h2>1. DeepSeek 大模型配置</h2>
+              <p class="muted-text" style="margin-top:-6px;margin-bottom:12px;">选择模型并填入 DeepSeek API Key，点击「测试并保存」即可启用 AI 简历初筛。</p>
+              <div class="form-row two-col">
+                <div class="field">
+                  <label for="set-llm-model">模型</label>
+                  <select id="set-llm-model">
+                    <option value="deepseek-flash">DeepSeek V4.1 Flash（推荐 · 速度快成本低）</option>
+                    <option value="deepseek-v4-pro">DeepSeek V4 Pro（复杂简历深度推理）</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="set-llm-key">DeepSeek API Key <span id="set-key-hint" class="muted-text"></span></label>
+                  <input type="password" id="set-llm-key" placeholder="粘贴 sk-... 密钥（留空保持已保存密钥）">
+                </div>
+              </div>
+              <div class="form-footer" style="margin-top:6px;">
+                <button type="submit" class="btn primary" id="btn-test-save-llm">测试并保存</button>
+              </div>
+            </form>
+
+            <form class="card settings-card" id="company-form">
+              <h2>2. 公司通用底线（全岗位生效）</h2>
+              <div class="form-row two-col">
+                <div class="field">
+                  <label>公司名称</label>
+                  <input type="text" id="set-company-name" placeholder="例如：XX 科技有限公司">
+                </div>
+                <div class="field">
+                  <label>单次拉取人数上限（防风控，5-50）</label>
+                  <input type="number" id="set-max-fetch" min="5" max="50" value="20">
+                </div>
+              </div>
+              <div class="field">
+                <label>公司与业务一句话简介</label>
+                <textarea id="set-company-intro" rows="2" placeholder="简述公司做什么业务，帮助 AI 判断行业相关度"></textarea>
+              </div>
+              <div class="field">
+                <label>全公司通用硬底线（每行一条）</label>
+                <textarea id="set-company-rules" rows="3" placeholder="例如：&#10;统招大专及以上&#10;半年内频繁跳槽超过2次标风险"></textarea>
+              </div>
+              <div class="form-footer" style="margin-top:6px;">
+                <button type="submit" class="btn secondary">保存公司信息</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card settings-card">
+            <h2>3. BOSS 直聘连接状态</h2>
+            <p class="muted-text" style="margin-top:-6px;margin-bottom:14px;">系统启动后会自动检查 BOSS 直聘安装与登录状态；已登录时可直接去初筛，无需任何操作。</p>
+
+            <div class="platform-box">
+              <div>
+                <strong>BOSS 直聘</strong>
+                <div id="boss-detail-status" class="muted-text">正在自动检查...</div>
+              </div>
+              <div id="boss-action-slot"></div>
+            </div>
+
+            <div class="platform-box hidden">
+              <div>
+                <strong>猎聘</strong>
+                <div id="liepin-detail-status" class="muted-text">暂未启用</div>
+              </div>
+              <div id="liepin-action-slot"></div>
+            </div>
+
+            <div class="safety-note">
+              <strong>内置防风控纪律（系统自动强制执行）：</strong>
+              <ul>
+                <li>拉回列表后先用硬门槛过滤，再查详情与 AI 评估，不浪费每日查看额度。</li>
+                <li>打招呼自动去重、串行发送且随机间隔 3–5.5 秒。</li>
+                <li>检测到验证码、浏览上限或登录过期时立即熔断暂停，等待人工确认。</li>
+                <li>绝不在招聘平台自动点击「不合适」。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 弹窗：拉取平台人选 -->
+  <div id="fetch-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="fetch-modal-title">拉取平台人选</h3>
+        <button class="icon-btn" data-close-modal="fetch-modal">✕</button>
+      </div>
+      <form id="fetch-form">
+        <input type="hidden" id="fetch-platform">
+        <div class="field">
+          <label>拉取方式</label>
+          <select id="fetch-mode">
+            <option value="recommend">平台推荐池（推荐，更稳且不易触发风控）</option>
+            <option value="search">按关键词搜索人才库</option>
+          </select>
+        </div>
+        <div class="field hidden" id="fetch-keyword-field">
+          <label>搜索关键词</label>
+          <input type="text" id="fetch-keyword" placeholder="输入关键词，默认带入岗位搜索词">
+        </div>
+        <div class="field">
+          <label>本次拉取人数上限</label>
+          <input type="number" id="fetch-limit" min="1" max="50" value="20">
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn secondary" data-close-modal="fetch-modal">取消</button>
+          <button type="submit" class="btn primary">开始拉取并初筛</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：批量打招呼确认 -->
+  <div id="greet-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>确认批量打招呼</h3>
+        <button class="icon-btn" data-close-modal="greet-modal">✕</button>
+      </div>
+      <p id="greet-confirm-desc" class="muted-text"></p>
+      <div class="field hidden">
+        <label>打招呼备注话术（BOSS 按平台当前默认开场白发送）</label>
+        <textarea id="greet-message" rows="3"></textarea>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn secondary" data-close-modal="greet-modal">取消</button>
+        <button type="button" class="btn primary" id="btn-confirm-greet">确认按安全频率发送</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 抽屉：候选人详情与原文 -->
+  <div id="detail-modal" class="modal hidden">
+    <div class="modal-card wide">
+      <div class="modal-header">
+        <h3 id="detail-title">候选人详情</h3>
+        <button class="icon-btn" data-close-modal="detail-modal">✕</button>
+      </div>
+      <div id="detail-body" class="detail-body"></div>
+      <div class="field">
+        <label>人工备注</label>
+        <input type="text" id="detail-note" placeholder="记录沟通情况或业务反馈...">
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn secondary" data-close-modal="detail-modal">关闭</button>
+        <button type="button" class="btn primary" id="btn-save-detail-note">保存备注</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

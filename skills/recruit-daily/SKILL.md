@@ -21,23 +21,20 @@ description: >
 日报卡片推送见 [`references/daily-card.md`](references/daily-card.md)。
 本文档只管「顺序、判断、跨渠道协同、安全」。
 
-## 铁律：渐进加载热态事实源，别背冷日志
+## 铁律：单岗聚焦 + 渐进加载 + 硬脚本门禁（前步未过，后步禁行）
 
 开工**先读**（都在工作区根下）：
-- `CONTEXT.md` —— 热态快照（< 16 KB）：术语、**初筛硬规则**、**七列岗位表与优先级**。
-- `AGENTS.md` —— 分工与「不可逆动作等确认」红线。
+- `CONTEXT.md` —— 极简总控开关（单岗聚焦：同一时间默认仅 1 个 `在招` 主攻岗，第七节待定清单必须为空）。
+- `AGENTS.md` —— 分工与硬门禁红线。
 
-针对今天要跑的**每一个目标岗位**，单独提取单岗上下文包（不把无关岗位载入当前会话）：
+针对今天聚焦的**唯一目标岗位**，必须先过开工门禁并拉取精简单岗上下文包（不加载任何无关岗位，也不读 `docs/CHANGELOG.md` 与冷日志）：
 
 ```bash
-node skills/recruit-board/scripts/role-context.mjs --workspace "<workspace>" --role "<role_id或岗位名>"
+node skills/recruit-board/scripts/daily-gate.mjs check-step --workspace "<workspace>" --target-step sourcing --role "<role_id或岗位名>"
+node skills/recruit-board/scripts/role-context.mjs --workspace "<workspace>" --role "<role_id或岗位名>" --mode brief --require-ready
 ```
 
-若手动读取，只按 `CONTEXT.md` 七列表中的 `对内档案` 路径读取目标岗位的 `01-jd/_internal/<slug>.md`（命脉技能 / 排除信号 / `## 当前搜索词卡片`）。
-**日常跑批禁止读取** `docs/CHANGELOG.md`、无关岗位的对内档案，以及 `01-jd/_internal/logs/` 下的逐轮寻源冷日志。`role-context.mjs` 遇到未迁移的长版关键词表时，会自动截取最近 2 轮（`--max-rounds 2`）。
-
-**本文档不写任何硬规则数字**——年龄线、学历线、地点要求全部以 `CONTEXT.md` 为准，避免两处打架。
-如果 `CONTEXT.md` 硬规则区还是空的（没跑过岗位梳理），停下来先走 `skills/recruit-grill/SKILL.md`。
+若 `check-step` 或 `--require-ready` 报错（如 `MULTI_ACTIVE_ROLES`、`PENDING_DECISIONS_IN_CONTEXT`、`ROLE_TEMPLATE_UNFILLED`），**立即停手**，先用 `workspace.mjs focus` / `clean-context` 或单开 `/recruit-grill` 会话补齐标准，禁止硬跑或现场编词。
 
 ## 主流程（按需跳步）
 
@@ -46,50 +43,50 @@ Boss 与猎聘的寻源、查未读和读简历必须通过 `boss` / `liepin` CL
 1. **查未处理**：
    - `boss list --unread`（角标 > 0 才有）
    - `liepin chatlist --json`，过滤 `unread_count` 非 "0"。
-   - **有未读**：逐个按 CONTEXT 硬规则判 → 该回复的回复、该要简历的要、
-     该排除的**先通过 `ledger.mjs upsert` 记台账等用户确认**（绝不自动点"不合适"）。
-   - **没未读**：转主动寻源。
+   - **当前聚焦岗位的未读**：按单岗硬条件表当场判定并走 `ledger.mjs upsert` 落台账（绝不自动点"不合适"）。
+   - **其他未梳理岗位的未读**：不污染 `CONTEXT.md`，也不建散落 `inbox-*.md`，统一走 `ledger.mjs upsert --inbox --status 待确认` 暂存入台账。
 
-2. **定寻源岗位与优先级**：读 CONTEXT「在招岗位与优先级」（或 `node skills/recruit-board/scripts/roles.mjs list --workspace "<workspace>"`），只对状态为 `在招` 的岗位按优先级分配今天的额度。
+2. **锁定今日单一聚焦岗位**：读 `roles.mjs list`，确保只有 1 个目标岗处于 `在招`（需切换时跑 `workspace.mjs focus --workspace "<workspace>" --role "<role_id>"`），并运行 `daily-gate.mjs check-step --target-step sourcing`。
 
-3. **双通道 × 双入口寻源**（每个目标岗都跑），命令与坑见 channels.md：
-   - **boss**：人才库 `boss search <词> --job <岗>` + 推荐 `boss recommend <岗>`。
-     （`boss positions` 当前读不出职位，别拿它拿岗位槽位——岗位名直接用 CONTEXT 里的。）
-   - **猎聘**：`liepin joblist --json` 拿 ejobId → `liepin search "<词>" --city <城市> --json` + `liepin recommend --json`。
-   - 搜索词取自 `role-context.mjs` 输出或 `_internal/<slug>.md` 的 `## 当前搜索词卡片` 有效词（旧表自动取最近 2 轮）。
-   - **完成判据**：每个目标岗，boss 与猎聘各自的 search + recommend 两入口都跑过——漏一个渠道或入口 = 没做完。
-     CONTEXT 里若已沉淀"某岗某渠道无效"的结论，可按结论跳过并在日报注明。
+3. **双通道 × 双入口寻源 + 当场初筛闭环（搜→筛→落台账同一口气）**：
+   - 搜索词只取自 `role-context.mjs --mode brief --require-ready` 输出的 `## 当前搜索词卡片`，禁止现场编词。
+   - **每拉一页立刻判定、立刻写台账**（`ledger.mjs upsert` 或 `batch-upsert`），禁止先全拉完再慢慢筛导致 15 分钟快照过期成死账。
+   - 严禁留下悬空 `未初筛` / `待初筛` 过夜（否则 `report.mjs` 会硬拦截）。
 
-4. **硬规则初筛**：严格套 CONTEXT「初筛硬规则」+ 目标岗 `_internal` 的**命脉技能**与**排除信号**。
-   判定顺序：硬门槛（年龄/学历/地点）→ 命脉对口 → 排除信号 → 评级（⭐~⭐⭐⭐，命脉强 = ⭐⭐⭐）。
+4. **硬规则初筛**：严格套 `role-context.mjs --mode brief` 输出的**单岗硬条件表** + **命脉技能** + **排除信号**，结果先写入台账（`初筛通过` / `初筛不合适` / `待确认`）。
 
-5. **打招呼**（对外不可逆——先读下方安全规则）。打招呼前先运行 `node skills/recruit-board/scripts/ledger.mjs lookup --workspace "<workspace>" --name "<姓名>" [--role "<role_id或岗位名>"]` 查重（自动识别岗位别名与既往状态），确认未重复触达或未进终态后，再按渠道打。
-   - **完成判据**：每个过筛人选要么已打招呼、要么记了跳过原因（硬规则/额度/已联系过），逐一回报，无静默遗漏。
-
-6. **补台账** `02-sourcing/dedup-ledger.csv`（去重键 = 姓名+应聘岗位）。格式与命令见 `references/ledger-and-report.md`。台账是**唯一事实源**。
-   - **严禁手拼或手改 CSV 行**，也**严禁在状态列写自由文本原因**。先用 `ledger.mjs lookup` 确认既往记录，再调用确定性 CLI 写入（可用 `ledger.mjs statuses --workspace "<workspace>"` 查看全部标准状态）：
+5. **打招呼（必须过硬门禁，严禁先打后筛或漏入账）**：
+   - 打招呼前**必须先过硬门禁**：
      ```bash
-     node skills/recruit-board/scripts/ledger.mjs upsert --workspace "<workspace>" --role "<role_id或岗位名>" --name "<姓名>" --status "<标准状态>" --bg "<现职/背景>" --rating "<评级>" --round "<轮次>" [--resume "<路径>"] [--note "<事实与原因>"] [--dry-run]
+     node skills/recruit-board/scripts/daily-gate.mjs precheck-greet --workspace "<workspace>" --role "<role_id>" --name "<姓名>" --auth "<本轮用户授权原话>" --run "<runId>"
      ```
-   - `ledger.mjs upsert` 会自动跨别名去重、保留原 `rawRole` 以维持 `candidateId` 稳定，并在命中 `ended`/`joined` 等终态阶段时默认拦截（退出码 `3`，除非显式加 `--force-update`）。
-   - **完成判据**：本轮接触过的每个候选人在台账里有且仅有一行；无重复序号；按岗位计数与本轮处理人数对得上。
+     门禁会自动校验：① 已有本轮明确授权；② 候选人已在台账且状态为 `初筛通过`（未入账/已排除/已触达直接退出码 `2` 拦截）；并返回本岗 `交互钩子` 用于差异化话术。
+   - 平台发送并回读 `boss list` / `liepin chatmsg` 核实会话建立后，**必须**调用原子提交命令同时推进台账与 `greet` 收据：
+     ```bash
+     node skills/recruit-board/scripts/daily-gate.mjs commit-greet --workspace "<workspace>" --role "<role_id>" --name "<姓名>" --verified-session "<平台会话回读证据>" --run "<runId>"
+     ```
 
-7. **出日报**：
-   - 本机有 `lark-cli` 且已配置 → 飞书云文档；
-   - 没有 → 写本地 `runtime/reports/YYYY-MM-DD.md`。
-   - 两种载体结构相同，见 ledger-and-report.md。内容**从台账同步**，不另立事实源。
-   - **完成判据**：日报含今日概况数字、按岗人选表、待用户确认清单三块，且文档链接/文件路径已回给用户。
+6. **核验台账闭环** `02-sourcing/dedup-ledger.csv`（唯一事实源）：
+   - 严禁手拼或手改 CSV 行。通过 `ledger.mjs stats --workspace "<workspace>" --role "<role_id>" --round-prefix "YYYYMMDD"` 核对本轮人数，确保 `transientUnscreenedCount === 0`。
 
-8. **推日报卡片（可选补充）**：用户要在 IM 收到提醒时，往飞书推一张互动卡片，正文只放
-   「四个数字 + 重点人选 + 待你拍板清单」，长尾折叠，按钮跳第 7 步的文档。骨架、字段坑与发送命令见
-   [`references/daily-card.md`](references/daily-card.md)。没 IM 通道 → 跳过，别伪造推送。
-   - **完成判据**：卡片过 schema 校验**且**过美观度自查（校验通过≠可发），五层结构齐，
-     数字与台账一致，`message_id` 与收件人已回给用户。
+7. **台账自动生成日报（禁止手算数字）**：
+   - 先过门禁并直接由脚本从台账与 `decisions/` 生成 `runtime/reports/YYYY-MM-DD.md`：
+     ```bash
+     node skills/recruit-board/scripts/report.mjs generate --workspace "<workspace>" --date "YYYY-MM-DD" --role "<role_id>" --run "<runId>" --headline "<一句话总结>" --channel-notes "<渠道观察>"
+     ```
+   - 若存在未入账收据或未闭环待初筛，`report.mjs` 直接退出码 `2` 拦截。若需发飞书云文档，再基于生成的 `runtime/reports/YYYY-MM-DD.md` 上传。
 
-9. **回填寻源冷日志与搜索词热卡**：从本轮「初筛通过/强匹配」的真实简历反向提取搜索词。
-   - 每次必做：向冷日志 `01-jd/_internal/logs/<slug>-sourcing-log.md` 追加本轮一行记录（日期、轮次、渠道、有效词、无效词、积极信号、拒绝模式）。
-   - 按需更新：只有当有效词、已证无效词、积极信号或拒绝模式发生实质变化时，才原地更新 `01-jd/_internal/<slug>.md` 中的 `## 当前搜索词卡片`（保持 `_internal` 文件 < 20 KB）。
-   - **完成判据**：今天每个出过「初筛通过」人选的岗位，冷日志都新增了一行；搜索词有变化时热卡已原地更新。
+8. **推日报卡片（可选补充）**：没 IM 通道 → 记 `skip --reason "无 IM 通道"`，别伪造推送。
+
+9. **一键回填搜索词热卡与冷日志 + 收尾关单门禁**：
+   - 跑完寻源后**必须**执行一键回填（同时追加冷日志并原地覆写 ≤15 行热卡，自动校验 `_internal` ≤ 20 KB）：
+     ```bash
+     node skills/recruit-board/scripts/keywords.mjs backfill --workspace "<workspace>" --role "<role_id>" --round "<轮次如R1>" --channel "boss+liepin" --valid "<有效词>" --invalid "<无效词>" --positive "<积极信号>" --reject "<拒绝模式>" --date "YYYY-MM-DD" --run "<runId>"
+     ```
+   - 结束本轮 `complete` 前**必须通过收尾硬门禁**（校验日报存在、台账同步、词卡已回填）：
+     ```bash
+     node skills/recruit-board/scripts/daily-gate.mjs check-step --workspace "<workspace>" --target-step complete --role "<role_id>" --run "<runId>" --date "YYYY-MM-DD"
+     ```
 
 ## 打招呼安全规则（对外不可逆，最重要）
 

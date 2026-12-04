@@ -61,24 +61,21 @@ description: >
    ⚠️ 对外 JD 里**不写**商业敏感信息和寻源策略。
 
 2. **对内档案** `01-jd/_internal/<slug>.md` 与寻源冷日志 `01-jd/_internal/logs/<slug>-sourcing-log.md`：
-   - 对内档案套 `_shared/templates/jd-internal.md`（全文控制在 **20 KB 以内**）：硬约束一句话锚定、命脉技能与验证方式、目标公司锚点、参考简历信号、排除信号、紧凑的 `## 当前搜索词卡片`（不超过 ~15 行）。
+   - 对内档案套 `_shared/templates/jd-internal.md`（全文控制在 **20 KB 以内**）：**必须填齐 `## 单岗硬条件表`、`## 命脉技能`、`## 排除信号`、`## 交互钩子` 与 `## 当前搜索词卡片`（清空所有 `〔...〕` 占位符）**，单岗特例全部收口在此，不回写进 `CONTEXT.md`。
    - 初始化冷日志 `01-jd/_internal/logs/<slug>-sourcing-log.md`，准备记录逐轮寻源流水。
    - 写完提醒用户：**对内档案不外发**。
 
-3. **CONTEXT.md 更新与校验**：
-   - 「初筛硬规则」：本次访谈确认的通用硬门槛（年龄线/学历线/地点坐班/错位处理）。已有内容冲突时向用户确认后**原地覆盖**现行规则，不在 `CONTEXT.md` 堆叠带日期的补丁块；变更理由追加写入冷日志 `docs/CHANGELOG.md`。
-   - 「在招岗位与优先级」：禁止手改 Markdown 表格行，统一调用确定性 CLI 写入（`--status` 仅传纯枚举，变更原因经 `--reason` 自动记录到 `最近变更` 与 `docs/CHANGELOG.md`）：
+3. **CONTEXT.md 更新与单岗聚焦校验**：
+   - 「初筛硬规则」：仅保留全公司通用底线（≤ 10 行），**严禁把单岗年龄/学历/薪资特例塞进 `CONTEXT.md`**。
+   - 「在招岗位与优先级」：禁止手改 Markdown 表格行，统一调用 `roles.mjs upsert` 写入；如需将本岗设为今日唯一主攻岗（自动暂停其余 `在招` 岗位），运行：
      ```bash
-     node skills/recruit-board/scripts/roles.mjs upsert --workspace "<workspace>" --role-id "<ID>" --name "<岗位名>" --priority "<最高|急岗|常规|低|停>" --status "<在招|待梳理|暂停|已关闭|已下架|待核>" --jd "01-jd/<slug>.md" --internal "01-jd/_internal/<slug>.md" --reason "<原因>"
+     node skills/recruit-board/scripts/workspace.mjs focus --workspace "<workspace>" --role "<ID>"
      ```
-     仅调整已有岗位状态时也可用：
+   - 「待定决策清单」：**保持为空（`- （无）`）**；未拍板的岗位级取舍统一走 `decisions.mjs register` 记入 `runtime/recruit-board/decisions/`。
+   - 全部落盘后运行校验与就绪检查：
      ```bash
-     node skills/recruit-board/scripts/roles.mjs set-status --workspace "<workspace>" --role "<role_id或岗位名>" --status "<在招|暂停|已关闭|已下架|待核>" --reason "<变更原因>"
-     ```
-   - 「术语表」：写入本次新沉淀的术语；「待定决策清单」只保留未拍板项，已拍板项移除并在 `docs/CHANGELOG.md` 留痕。
-   - 全部落盘后运行校验脚本确认 `CONTEXT.md`（< 16 KB）与岗位表结构有效：
-     ```bash
-     node skills/recruit-board/scripts/workspace.mjs validate --workspace "<workspace>"
+     node skills/recruit-board/scripts/workspace.mjs validate --workspace "<workspace>" --single-role --forbid-pending
+     node skills/recruit-board/scripts/role-context.mjs --workspace "<workspace>" --role "<ID>" --mode brief --require-ready
      ```
 
 4. **初始搜索关键词**：根据已确认标准拟首轮搜索词，写入 `01-jd/_internal/<slug>.md` 的 `## 当前搜索词卡片`（标明“R1 待验证假设”），并在 `01-jd/_internal/logs/<slug>-sourcing-log.md` 初始化首行待验证记录（日期留空，首轮寻源后回填效果）。

@@ -19,6 +19,24 @@ const GLOBAL_SECTION_PATTERNS = [
   /商业化/
 ];
 
+const BRIEF_GLOBAL_SECTION_PATTERNS = [
+  /初筛硬规则/,
+  /术语表/
+];
+
+const BRIEF_INTERNAL_SECTION_PATTERNS = [
+  /单岗硬条件表/,
+  /硬约束/,
+  /命脉技能/,
+  /排除信号/,
+  /交互钩子/,
+  /当前搜索词卡片/,
+  /关键词迭代表/,
+  /搜索词迭代表/
+];
+
+const PLACEHOLDER_BRACKET_RE = /〔[^〕]+〕/;
+
 const EXCLUDED_SECTION_PATTERNS = [
   /招聘岗位状态/,
   /本次招聘岗位/,
@@ -55,9 +73,10 @@ async function readSafeWorkspaceText(root, relativePath, { required = false, lab
 /**
  * Extracts only global workspace rules from CONTEXT.md, excluding per-role status and decision chronicles.
  * @param {string} contextText
+ * @param {{ brief?: boolean }} [options]
  * @returns {string}
  */
-export function extractGlobalContext(contextText) {
+export function extractGlobalContext(contextText, { brief = false } = {}) {
   if (typeof contextText !== 'string') return '';
   const clean = contextText.replace(/^\uFEFF/, '');
   const eol = clean.includes('\r\n') ? '\r\n' : '\n';
@@ -81,12 +100,13 @@ export function extractGlobalContext(contextText) {
   }
   if (current) sections.push(current);
 
+  const patterns = brief ? BRIEF_GLOBAL_SECTION_PATTERNS : GLOBAL_SECTION_PATTERNS;
   const kept = [];
   for (const section of sections) {
     const stripped = section.heading.replace(SECTION_PREFIX, '').trim();
     const isExcluded = EXCLUDED_SECTION_PATTERNS.some(re => re.test(stripped) || re.test(section.heading));
     if (isExcluded) continue;
-    const isGlobal = GLOBAL_SECTION_PATTERNS.some(re => re.test(stripped) || re.test(section.heading));
+    const isGlobal = patterns.some(re => re.test(stripped) || re.test(section.heading));
     if (!isGlobal) continue;
     while (section.lines.length > 1 && section.lines[section.lines.length - 1].trim() === '') {
       section.lines.pop();
@@ -95,6 +115,99 @@ export function extractGlobalContext(contextText) {
   }
 
   return kept.join(`${eol}${eol}`);
+}
+
+function splitKeywords(raw) {
+  const cleaned = String(raw ?? '').trim();
+  if (!cleaned || /^(?:[（(]?暂无[）)]?|无|—|-)$/.test(cleaned)) return [];
+  return cleaned
+    .split(/[、,，;；/｜|]+/)
+    .map(token => token.trim())
+    .filter(token => token && !PLACEHOLDER_BRACKET_RE.test(token));
+}
+
+/**
+ * Parses structured sections from a role's _internal Markdown doc for brief loading and readiness checks.
+ * @param {string} text
+ */
+export function parseInternalSections(text) {
+  const clean = String(text ?? '').replace(/^\uFEFF/, '');
+  const eol = clean.includes('\r\n') ? '\r\n' : '\n';
+  const lines = clean.split(/\r?\n/);
+
+  const sections = [];
+  let current = null;
+  let inFence = false;
+  for (const line of lines) {
+    if (/^\s*(?:```|~~~)/.test(line)) inFence = !inFence;
+    const h2 = !inFence && /^##\s+(.+)$/.exec(line);
+    if (h2) {
+      if (current) sections.push(current);
+      current = { heading: h2[1].trim(), lines: [line] };
+      continue;
+    }
+    if (current) current.lines.push(line);
+  }
+  if (current) sections.push(current);
+
+  const findSection = pattern => {
+    const hit = sections.find(section => pattern.test(section.heading));
+    if (!hit) return '';
+    const trimmed = [...hit.lines];
+    while (trimmed.length > 1 && trimmed[trimmed.length - 1].trim() === '') trimmed.pop();
+    return trimmed.join(eol);
+  };
+
+  const conditionTable = findSection(/单岗硬条件表|硬约束/);
+  const lifelines = findSection(/命脉技能/);
+  const exclusions = findSection(/排除信号/);
+  const hooks = findSection(/交互钩子/);
+  const cardSection = findSection(/当前搜索词卡片/);
+
+  const searchCard = {
+    hasCard: Boolean(cardSection),
+    validKeywords: [],
+    invalidKeywords: [],
+    positiveSignals: [],
+    rejectPatterns: [],
+    lastUpdated: null
+  };
+
+  if (cardSection) {
+    for (const line of cardSection.split(/\r?\n/)) {
+      const m = /^\s*[-*]\s*\*{0,2}([^：:*]+)\*{0,2}\s*[：:]\s*(.+)$/.exec(line);
+      if (!m) continue;
+      const label = m[1].trim();
+      const val = m[2].trim();
+      if (/当前有效词|有效词/.test(label)) searchCard.validKeywords = splitKeywords(val);
+      else if (/已证无效词|无效词/.test(label)) searchCard.invalidKeywords = splitKeywords(val);
+      else if (/积极信号/.test(label)) searchCard.positiveSignals = splitKeywords(val);
+      else if (/拒绝模式/.test(label)) searchCard.rejectPatterns = splitKeywords(val);
+      else if (/最近更新/.test(label)) searchCard.lastUpdated = val;
+    }
+  }
+
+  const readinessTargets = [conditionTable, lifelines, cardSection].filter(Boolean).join('\n');
+  const hasUnfilledPlaceholders = PLACEHOLDER_BRACKET_RE.test(readinessTargets)
+    || (searchCard.hasCard && searchCard.validKeywords.length === 0);
+
+  const briefSections = [];
+  for (const section of sections) {
+    if (!BRIEF_INTERNAL_SECTION_PATTERNS.some(re => re.test(section.heading))) continue;
+    const trimmed = [...section.lines];
+    while (trimmed.length > 1 && trimmed[trimmed.length - 1].trim() === '') trimmed.pop();
+    briefSections.push(trimmed.join(eol));
+  }
+
+  return {
+    conditionTable,
+    lifelines,
+    exclusions,
+    hooks,
+    searchCard,
+    hasUnfilledPlaceholders,
+    briefText: briefSections.length > 0 ? briefSections.join(`${eol}${eol}`) : clean.trimEnd()
+  };
 }
 
 function splitMarkdownCells(line) {
@@ -267,9 +380,9 @@ function renderRoleContextMarkdown({ role, globalContextText, internal, sourcing
 
 /**
  * Bundles global rules from CONTEXT.md, target role metadata, and sliced _internal doc for a single role.
- * @param {{ workspace: string, role: string, maxRounds?: number }} options
+ * @param {{ workspace: string, role: string, maxRounds?: number, brief?: boolean, requireReady?: boolean }} options
  */
-export async function buildRoleContext({ workspace, role, maxRounds = 2 }) {
+export async function buildRoleContext({ workspace, role, maxRounds = 2, brief = false, requireReady = false }) {
   if (typeof role !== 'string' || !role.trim()) {
     throw appError('ROLE_INPUT_INVALID', '必须指定目标岗位（--role）', 400);
   }
@@ -316,6 +429,15 @@ export async function buildRoleContext({ workspace, role, maxRounds = 2 }) {
     omittedRounds: 0,
     totalRounds: 0
   };
+  let parsedInternal = {
+    conditionTable: '',
+    lifelines: '',
+    exclusions: '',
+    hooks: '',
+    searchCard: { hasCard: false, validKeywords: [], invalidKeywords: [], positiveSignals: [], rejectPatterns: [], lastUpdated: null },
+    hasUnfilledPlaceholders: true,
+    briefText: ''
+  };
   if (targetRow.internalPath) {
     const internalRes = await readSafeWorkspaceText(root, targetRow.internalPath, {
       required: false,
@@ -323,13 +445,26 @@ export async function buildRoleContext({ workspace, role, maxRounds = 2 }) {
     });
     if (internalRes.status === 'ok') {
       const sliced = sliceInternalDoc(internalRes.text, { maxRounds });
+      parsedInternal = parseInternalSections(sliced.text);
       internal = {
         status: 'ok',
         path: targetRow.internalPath,
-        text: sliced.text,
+        text: brief ? parsedInternal.briefText : sliced.text,
         omittedRounds: sliced.omittedRounds,
         totalRounds: sliced.totalRounds
       };
+    }
+  }
+
+  if (requireReady) {
+    if (roleMeta.status !== '在招') {
+      throw appError('ROLE_NOT_ACTIVE', `岗位「${roleMeta.name}」当前状态为「${roleMeta.status ?? '空'}」，不是「在招」，请先通过 workspace.mjs focus 或 roles.mjs 激活`, 409);
+    }
+    if (internal.status !== 'ok') {
+      throw appError('INTERNAL_DOC_MISSING', `岗位「${roleMeta.name}」缺少对内档案（${roleMeta.internalPath ?? '未配置'}），请先单开 /recruit-grill 会话梳理`, 409);
+    }
+    if (parsedInternal.hasUnfilledPlaceholders) {
+      throw appError('ROLE_TEMPLATE_UNFILLED', `岗位「${roleMeta.name}」对内档案仍含未替换模板占位符（〔...〕）或搜索词卡无有效词，禁止现场编词，请先完成 /recruit-grill`, 409);
     }
   }
 
@@ -344,7 +479,7 @@ export async function buildRoleContext({ workspace, role, maxRounds = 2 }) {
   }
   const sourcingLog = { path: sourcingLogPath, exists: sourcingLogExists };
 
-  const globalContextText = extractGlobalContext(contextRes.text);
+  const globalContextText = extractGlobalContext(contextRes.text, { brief });
   const markdown = renderRoleContextMarkdown({
     role: roleMeta,
     globalContextText,
@@ -354,8 +489,14 @@ export async function buildRoleContext({ workspace, role, maxRounds = 2 }) {
 
   return {
     role: roleMeta,
+    mode: brief ? 'brief' : 'full',
     globalContext: { text: globalContextText },
     internal,
+    parsedInternal: {
+      hasUnfilledPlaceholders: parsedInternal.hasUnfilledPlaceholders,
+      hooks: parsedInternal.hooks,
+      searchCard: parsedInternal.searchCard
+    },
     sourcingLog,
     stats: {
       contextBytes: contextRes.bytes,
@@ -371,15 +512,24 @@ export async function buildRoleContext({ workspace, role, maxRounds = 2 }) {
  * @param {string[]} argv
  */
 export async function roleContextCLI(argv) {
-  const allowed = ['workspace', 'role', 'max-rounds', 'format'];
+  const valueAllowed = ['workspace', 'role', 'max-rounds', 'format', 'mode'];
+  const boolAllowed = ['require-ready'];
   const flags = {};
-  for (let i = 0; i < argv.length; i += 2) {
+  for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const key = flag?.replace(/^--/, '');
-    if (!flag?.startsWith('--') || !allowed.includes(key) || flags[key] !== undefined || !argv[i + 1] || argv[i + 1].startsWith('--')) {
+    if (!flag?.startsWith('--') || flags[key] !== undefined) {
+      throw appError('INVALID_ARGS', `无效或重复参数：${flag ?? ''}`, 400);
+    }
+    if (boolAllowed.includes(key)) {
+      flags[key] = true;
+      continue;
+    }
+    if (!valueAllowed.includes(key) || !argv[i + 1] || argv[i + 1].startsWith('--')) {
       throw appError('INVALID_ARGS', `无效或重复参数：${flag ?? ''}`, 400);
     }
     flags[key] = argv[i + 1];
+    i++;
   }
   if (!flags.workspace) throw appError('MISSING_WORKSPACE', '必须显式指定 --workspace', 400);
   if (!flags.role) throw appError('MISSING_ROLE', '必须显式指定 --role', 400);
@@ -397,10 +547,17 @@ export async function roleContextCLI(argv) {
     throw appError('INVALID_FORMAT', '--format 必须为 markdown 或 json', 400);
   }
 
+  const mode = flags.mode ?? 'full';
+  if (mode !== 'full' && mode !== 'brief') {
+    throw appError('INVALID_MODE', '--mode 必须为 full 或 brief', 400);
+  }
+
   const result = await buildRoleContext({
     workspace: flags.workspace,
     role: flags.role,
-    maxRounds
+    maxRounds,
+    brief: mode === 'brief',
+    requireReady: Boolean(flags['require-ready'])
   });
 
   if (format === 'markdown') return result.markdown;

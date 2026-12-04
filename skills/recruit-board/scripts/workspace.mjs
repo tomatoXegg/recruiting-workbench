@@ -14,6 +14,8 @@ import {
   updateFenceState
 } from '../model.mjs';
 import { resolveWorkspace } from './reader.mjs';
+import { readRoleInfo, setRoleStatus } from './roles.mjs';
+import { applyDecisionCommand } from './decisions.mjs';
 import {
   ensureSafeDirectory as ensureWorkspaceDirectory,
   inspectRelativePath,
@@ -85,6 +87,7 @@ const OVERRIDE_LAYER_RE = /(?:以本节为准|以最新(?:规则|口径|版本)?
 const EXECUTION_LOG_RE = /(?:(?:^|[\s\-*>•])(?:\d{4}-\d{2}-\d{2}\s+|\d{2}:\d{2}\s*)(?:BOSS|猎聘|脉脉|拉勾|牛客)[^\n]{0,60}(?:打招呼|发送|回复|初筛|沟通|通过|淘汰|产出|推进)|批量打招呼|本轮战报|今日战报|执行战报|批次全部.{0,4}成功|[a-zA-Z0-9_.-]+\.(?:bak|orig|tmp)(?:-[a-zA-Z0-9._-]+)?(?=$|[\s`'"）)】，。；,]))/i;
 const DEPRECATED_RULE_RE = /(?:AI\s*\*{0,2}(?:一律)?不(?:再)?执行|待用户确认后删除|[（(【\[]\s*(?:已废弃|已作废|已失效|已废止|待删除|不再执行)\s*[）)】\]])/i;
 const ALIGNED_DECISIONS_HEADING_RE = /^(?:[一二三四五六七八九十\d]+[、.．]\s*)?已对齐决策/;
+const PENDING_DECISIONS_HEADING_RE = /^(?:[一二三四五六七八九十\d]+[、.．]\s*)?待定决策/;
 const EMPTY_DECISION_PLACEHOLDER_RE = /^(?:[（(]?无[）)]?|—|-|暂无)$/;
 
 /**
@@ -103,6 +106,7 @@ export function inspectContextHygiene(text) {
   const executionLogLines = [];
   const deprecatedRuleLines = [];
   const legacyAlignedDecisionLines = [];
+  const pendingDecisionLines = [];
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -133,6 +137,12 @@ export function inspectContextHygiene(text) {
         legacyAlignedDecisionLines.push(lineNo);
       }
     }
+    if (currentSection && PENDING_DECISIONS_HEADING_RE.test(currentSection.title)) {
+      const bullet = /^\s*[-*]\s+(.+)$/.exec(line);
+      if (bullet && !EMPTY_DECISION_PLACEHOLDER_RE.test(bullet[1].trim())) {
+        pendingDecisionLines.push(lineNo);
+      }
+    }
   }
 
   const sections = rawSections.map(section => {
@@ -152,18 +162,25 @@ export function inspectContextHygiene(text) {
     overrideLines,
     executionLogLines,
     deprecatedRuleLines,
-    legacyAlignedDecisionLines
+    legacyAlignedDecisionLines,
+    pendingDecisionLines
   };
 }
 
 /**
  * Validates workspace structure, pointers, sizes, config, ledger, context hygiene, and board parity.
  * @param {string} workspace
- * @param {{ maxContextBytes?: number, maxInternalBytes?: number, maxContextLines?: number }} [options]
+ * @param {{ maxContextBytes?: number, maxInternalBytes?: number, maxContextLines?: number, singleRoleOnly?: boolean, forbidPendingInContext?: boolean }} [options]
  */
 export async function validateWorkspace(
   workspace,
-  { maxContextBytes = 16 * 1024, maxInternalBytes = 20 * 1024, maxContextLines = DEFAULT_MAX_CONTEXT_LINES } = {}
+  {
+    maxContextBytes = 16 * 1024,
+    maxInternalBytes = 20 * 1024,
+    maxContextLines = DEFAULT_MAX_CONTEXT_LINES,
+    singleRoleOnly = false,
+    forbidPendingInContext = false
+  } = {}
 ) {
   const root = await resolveWorkspace(workspace);
   const errors = [];
@@ -214,6 +231,14 @@ export async function validateWorkspace(
   if (hygiene.legacyAlignedDecisionLines.length > 0) {
     pushWarning('LEGACY_ALIGNED_DECISIONS', `CONTEXT.md「已对齐决策」仍有 ${hygiene.legacyAlignedDecisionLines.length} 条历史记录，建议原地合并生效口径并将历史移入 docs/CHANGELOG.md`, { path: 'CONTEXT.md', count: hygiene.legacyAlignedDecisionLines.length, lines: hygiene.legacyAlignedDecisionLines });
   }
+  if (hygiene.pendingDecisionLines.length > 0) {
+    const pushPending = forbidPendingInContext ? pushError : pushWarning;
+    pushPending(
+      'PENDING_DECISIONS_IN_CONTEXT',
+      `CONTEXT.md「待定决策清单」堆积了 ${hygiene.pendingDecisionLines.length} 条未决事项，请运行 workspace.mjs clean-context 迁出至 decisions.mjs 并保持本节为空`,
+      { path: 'CONTEXT.md', count: hygiene.pendingDecisionLines.length, lines: hygiene.pendingDecisionLines }
+    );
+  }
 
   let roleTable;
   let roles;
@@ -240,6 +265,14 @@ export async function validateWorkspace(
 
   stats.totalRoles = roleTable.rows.length;
   stats.activeRoles = roleTable.rows.filter(row => row.status === '在招').length;
+  if (singleRoleOnly && stats.activeRoles > 1) {
+    const activeNames = roleTable.rows.filter(row => row.status === '在招').map(row => row.roleId ?? row.name);
+    pushError(
+      'MULTI_ACTIVE_ROLES',
+      `单岗聚焦模式下仅允许 1 个岗位处于「在招」状态，当前有 ${stats.activeRoles} 个（${activeNames.join('、')}），请运行 workspace.mjs focus --role <id> 切换`,
+      { path: 'CONTEXT.md', activeRoles: activeNames }
+    );
+  }
 
   let config = { schemaVersion: 1, statusStages: {}, roleAliases: {} };
   const configRes = await readSafeFile(root, '_shared/recruit-board.config.json', '_shared/recruit-board.config.json');
@@ -697,6 +730,256 @@ export async function migrateWorkspace(workspace, { dryRun = false, now } = {}) 
   });
 }
 
+/**
+ * Switches CONTEXT.md to single-role focus mode: target role becomes 「在招」, all other 「在招」 roles become 「暂停」.
+ * @param {{ workspace: string, role: string, reason?: string, dryRun?: boolean, now?: string | (() => string) }} options
+ */
+export async function focusRole({ workspace, role, reason, dryRun = false, now } = {}) {
+  const query = typeof role === 'string' ? role.trim() : '';
+  if (!query) {
+    throw appError('ROLE_INPUT_INVALID', '必须指定目标聚焦岗位（--role）', 400);
+  }
+  const root = await resolveWorkspace(workspace);
+  const contextRes = await readSafeFile(root, 'CONTEXT.md', 'CONTEXT.md');
+  if (contextRes.status === 'missing') {
+    throw appError('CONTEXT_MISSING', '缺少 CONTEXT.md，无法切换聚焦岗位', 404);
+  }
+  if (contextRes.status !== 'ok') {
+    throw appError(contextRes.code ?? 'CONTEXT_UNSAFE', contextRes.message ?? 'CONTEXT.md 无法读取', 422);
+  }
+
+  const roleTable = readRoleTable(contextRes.text);
+  const target = roleTable.rows.find(row => row.roleId === query || row.name === query) ?? null;
+  if (!target) {
+    throw appError('ROLE_NOT_FOUND', `未找到岗位：${query}`, 404);
+  }
+
+  const othersToPause = roleTable.rows.filter(row => row.name !== target.name && row.status === '在招');
+  const needsActivate = target.status !== '在招';
+  const focusReason = typeof reason === 'string' && reason.trim()
+    ? reason.trim()
+    : `单岗聚焦切换至 ${target.roleId ?? target.name}`;
+
+  if (dryRun || (!needsActivate && othersToPause.length === 0)) {
+    return {
+      ok: true,
+      dryRun: Boolean(dryRun),
+      changed: needsActivate || othersToPause.length > 0,
+      activeRole: { roleId: target.roleId, name: target.name, previousStatus: target.status },
+      pausedRoles: othersToPause.map(row => ({ roleId: row.roleId, name: row.name, previousStatus: row.status }))
+    };
+  }
+
+  let info = await readRoleInfo(root);
+  const pausedRoles = [];
+  for (const other of othersToPause) {
+    const res = await setRoleStatus({
+      workspace: root,
+      role: other.roleId ?? other.name,
+      status: '暂停',
+      revision: info.contextRevision,
+      reason: focusReason,
+      now
+    });
+    info = { ...info, contextRevision: res.contextRevision };
+    pausedRoles.push({ roleId: other.roleId, name: other.name, previousStatus: other.status });
+  }
+
+  if (needsActivate) {
+    await setRoleStatus({
+      workspace: root,
+      role: target.roleId ?? target.name,
+      status: '在招',
+      revision: info.contextRevision,
+      reason: focusReason,
+      now
+    });
+  }
+
+  return {
+    ok: true,
+    dryRun: false,
+    changed: true,
+    activeRole: { roleId: target.roleId, name: target.name, previousStatus: target.status },
+    pausedRoles
+  };
+}
+
+/**
+ * Strips stacked bullets from CONTEXT.md 「已对齐决策」 and 「待定决策清单」, archiving aligned entries to
+ * docs/CHANGELOG.md and migrating pending items to decisions.mjs (when runId is given) or docs/CHANGELOG.md.
+ * @param {{ workspace: string, runId?: string, dryRun?: boolean, now?: string | (() => string) }} options
+ */
+export async function cleanContext({ workspace, runId, dryRun = false, now } = {}) {
+  const root = await resolveWorkspace(workspace);
+  const isoNow = typeof now === 'function' ? now() : (now ?? new Date().toISOString());
+  const dateStamp = isoNow.slice(0, 10);
+  const stamp = isoNow.replace(/[:.]/g, '-');
+
+  const runClean = async () => {
+    const contextRes = await readSafeFile(root, 'CONTEXT.md', 'CONTEXT.md');
+    if (contextRes.status === 'missing') {
+      throw appError('CONTEXT_MISSING', '缺少 CONTEXT.md，无法执行清理', 404);
+    }
+    if (contextRes.status !== 'ok') {
+      throw appError(contextRes.code ?? 'CONTEXT_UNSAFE', contextRes.message ?? 'CONTEXT.md 无法读取', 422);
+    }
+
+    const eol = contextRes.text.includes('\r\n') ? '\r\n' : '\n';
+    const lines = contextRes.text.split(/\r?\n/);
+    const alignedItems = [];
+    const pendingItems = [];
+    const outLines = [];
+
+    let sectionKind = null;
+    let fence = null;
+    let pendingPlaceholderEmitted = false;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const nextFence = updateFenceState(line, fence);
+      if (fence || nextFence) {
+        fence = nextFence;
+        outLines.push(line);
+        continue;
+      }
+
+      const h2 = /^##\s+(.+)$/.exec(line);
+      if (h2) {
+        if (sectionKind === 'pending' && !pendingPlaceholderEmitted) {
+          outLines.push('- （无）');
+        }
+        const title = h2[1].trim();
+        if (ALIGNED_DECISIONS_HEADING_RE.test(title)) {
+          sectionKind = 'aligned';
+        } else if (PENDING_DECISIONS_HEADING_RE.test(title)) {
+          sectionKind = 'pending';
+          pendingPlaceholderEmitted = false;
+        } else {
+          sectionKind = null;
+        }
+        outLines.push(line);
+        continue;
+      }
+
+      if (sectionKind === 'aligned' || sectionKind === 'pending') {
+        const bullet = /^\s*[-*]\s+(.+)$/.exec(line);
+        if (bullet) {
+          const content = bullet[1].trim();
+          if (EMPTY_DECISION_PLACEHOLDER_RE.test(content)) {
+            if (sectionKind === 'pending' && !pendingPlaceholderEmitted) {
+              outLines.push('- （无）');
+              pendingPlaceholderEmitted = true;
+            }
+            continue;
+          }
+          if (sectionKind === 'aligned') {
+            alignedItems.push(content);
+          } else {
+            pendingItems.push(content);
+          }
+          continue;
+        }
+      }
+
+      outLines.push(line);
+    }
+
+    if (sectionKind === 'pending' && !pendingPlaceholderEmitted) {
+      outLines.push('- （无）');
+    }
+
+    const changed = alignedItems.length > 0 || pendingItems.length > 0;
+    if (dryRun || !changed) {
+      return {
+        ok: true,
+        dryRun: Boolean(dryRun),
+        changed,
+        archivedAligned: alignedItems,
+        migratedPending: pendingItems,
+        registeredDecisionIds: [],
+        backup: null
+      };
+    }
+
+    const registeredDecisionIds = [];
+    if (runId && pendingItems.length > 0) {
+      for (const item of pendingItems) {
+        const cleanTitle = item.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 280);
+        const hash = createHash('sha256').update(cleanTitle, 'utf8').digest('hex').slice(0, 12);
+        const reg = await applyDecisionCommand(root, 'register', {
+          requestId: `clean-context-${hash}`,
+          expectedRevision: 0,
+          identity: {
+            subjectKey: 'workspace',
+            questionKey: `context-pending-${hash}`,
+            scope: 'workspace'
+          },
+          title: cleanTitle,
+          source: { runId },
+          evidence: `由 workspace.mjs clean-context 于 ${dateStamp} 从 CONTEXT.md 待定决策清单迁出`,
+          blocking: false,
+          context: { scope: 'workspace' }
+        }, () => isoNow);
+        if (reg?.item?.id) registeredDecisionIds.push(reg.item.id);
+      }
+    }
+
+    const changelogEntries = [
+      ...alignedItems.map(item => `- ${dateStamp} | CONTEXT 归档（已对齐决策）| ${item}`),
+      ...pendingItems.map((item, idx) => {
+        const decTag = registeredDecisionIds[idx] ? `已迁入看板事项 ${registeredDecisionIds[idx]}` : '待迁入看板事项';
+        return `- ${dateStamp} | CONTEXT 清理（${decTag}）| ${item}`;
+      })
+    ];
+
+    if (changelogEntries.length > 0) {
+      const docsDir = await ensureSafeDirectory(root, ['docs']);
+      const changelogRes = await readSafeFile(root, 'docs/CHANGELOG.md', 'docs/CHANGELOG.md');
+      const existing = changelogRes.status === 'ok' ? changelogRes.text : DEFAULT_CHANGELOG_CONTENT;
+      const prefix = existing.length > 0 && !existing.endsWith('\n') ? `${existing}\n` : existing;
+      const nextChangelog = `${prefix}${changelogEntries.join('\n')}\n`;
+      await writeAtomicFile(path.join(docsDir, 'CHANGELOG.md'), Buffer.from(nextChangelog, 'utf8'), {
+        mode: changelogRes.status === 'ok' ? (changelogRes.info.mode & 0o777) : 0o644,
+        tempPrefix: '.CHANGELOG-clean'
+      });
+    }
+
+    const rolesDir = await ensureSafeDirectory(root, ['runtime', 'recruit-board', 'roles']);
+    const backupFile = path.join(rolesDir, `CONTEXT-clean-${stamp}-${randomUUID()}.md`);
+    const saved = await open(backupFile, 'wx');
+    try {
+      await saved.writeFile(contextRes.bytes);
+      await saved.sync();
+    } finally {
+      await saved.close();
+    }
+    const backupRel = path.relative(root, backupFile).split(path.sep).join('/');
+
+    const nextText = outLines.join(eol);
+    await writeAtomicFile(contextRes.file, contextRes.encode(nextText), {
+      mode: contextRes.info.mode & 0o777,
+      tempPrefix: '.CONTEXT-clean'
+    });
+
+    return {
+      ok: true,
+      dryRun: false,
+      changed: true,
+      archivedAligned: alignedItems,
+      migratedPending: pendingItems,
+      registeredDecisionIds,
+      backup: backupRel
+    };
+  };
+
+  if (dryRun) return runClean();
+  return withWorkspaceLock(root, WORKSPACE_LOCK_FILES.context, runClean, {
+    lockedCode: 'ROLE_LOCKED',
+    lockedMessage: '岗位配置正在清理或仍有写入锁，请确认后重试'
+  });
+}
+
 function parseFlags(args, allowed, booleanFlags = []) {
   const flags = {};
   for (let i = 0; i < args.length; i++) {
@@ -723,13 +1006,17 @@ function parseFlags(args, allowed, booleanFlags = []) {
 }
 
 /**
- * CLI entrypoint for workspace.mjs (supports `validate` and `migrate`).
+ * CLI entrypoint for workspace.mjs (supports `validate`, `migrate`, `focus`, and `clean-context`).
  * @param {string[]} argv
  */
 export async function workspaceCLI(argv) {
   const [command, ...rest] = argv;
   if (command === 'validate') {
-    const flags = parseFlags(rest, ['workspace', 'max-context-kb', 'max-internal-kb', 'max-context-lines']);
+    const flags = parseFlags(
+      rest,
+      ['workspace', 'max-context-kb', 'max-internal-kb', 'max-context-lines', 'single-role', 'forbid-pending'],
+      ['single-role', 'forbid-pending']
+    );
     if (!flags.workspace) throw appError('MISSING_WORKSPACE', '必须显式指定 --workspace', 400);
     const parsePositiveInt = (raw, fallback, name) => {
       if (raw === undefined) return fallback;
@@ -741,7 +1028,9 @@ export async function workspaceCLI(argv) {
     return validateWorkspace(flags.workspace, {
       maxContextBytes: parsePositiveInt(flags['max-context-kb'], 16, 'max-context-kb') * 1024,
       maxInternalBytes: parsePositiveInt(flags['max-internal-kb'], 20, 'max-internal-kb') * 1024,
-      maxContextLines: parsePositiveInt(flags['max-context-lines'], DEFAULT_MAX_CONTEXT_LINES, 'max-context-lines')
+      maxContextLines: parsePositiveInt(flags['max-context-lines'], DEFAULT_MAX_CONTEXT_LINES, 'max-context-lines'),
+      singleRoleOnly: Boolean(flags['single-role']),
+      forbidPendingInContext: Boolean(flags['forbid-pending'])
     });
   }
 
@@ -751,7 +1040,29 @@ export async function workspaceCLI(argv) {
     return migrateWorkspace(flags.workspace, { dryRun: Boolean(flags['dry-run']) });
   }
 
-  throw appError('UNKNOWN_COMMAND', '用法：workspace.mjs <validate|migrate> --workspace <dir>', 400);
+  if (command === 'focus') {
+    const flags = parseFlags(rest, ['workspace', 'role', 'reason', 'dry-run'], ['dry-run']);
+    if (!flags.workspace) throw appError('MISSING_WORKSPACE', '必须显式指定 --workspace', 400);
+    if (!flags.role) throw appError('ROLE_INPUT_INVALID', '必须显式指定 --role', 400);
+    return focusRole({
+      workspace: flags.workspace,
+      role: flags.role,
+      reason: flags.reason,
+      dryRun: Boolean(flags['dry-run'])
+    });
+  }
+
+  if (command === 'clean-context') {
+    const flags = parseFlags(rest, ['workspace', 'run', 'dry-run'], ['dry-run']);
+    if (!flags.workspace) throw appError('MISSING_WORKSPACE', '必须显式指定 --workspace', 400);
+    return cleanContext({
+      workspace: flags.workspace,
+      runId: flags.run,
+      dryRun: Boolean(flags['dry-run'])
+    });
+  }
+
+  throw appError('UNKNOWN_COMMAND', '用法：workspace.mjs <validate|migrate|focus|clean-context> --workspace <dir>', 400);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

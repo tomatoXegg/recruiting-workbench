@@ -28,7 +28,9 @@
     "lint:guardrails": "node scripts/check-repo-guardrails.mjs",
     "check": "node scripts/check-all.mjs",
     "board": "node skills/recruit-board/scripts/server.mjs",
-    "board:progress": "node skills/recruit-board/scripts/progress.mjs"
+    "board:progress": "node skills/recruit-board/scripts/progress.mjs",
+    "workbench": "node web/server/index.mjs --open",
+    "test:workbench": "node --test \"tests/workbench-*.test.mjs\""
   },
   "main": "lib/index.js",
   "exports": {
