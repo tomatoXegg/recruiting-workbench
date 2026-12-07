@@ -9,6 +9,10 @@
 | Boss 在线简历 | `boss preview <姓名>`（须先在搜索/推荐页加载列表） | 完整在线简历全文 | — | **每日查看限次** | 深挖补充（省着用） |
 | 猎聘搜索 | `liepin search "<词>" --json` | name/age/degree/company/school/experience/salary/resume_id/city | 否 | 无限、第一页20条 | 看分布统计（字段最全） |
 | 猎聘简历 | `liepin resume <rid>` | 完整履历/项目/工作经历 | — | 无明确限次 | **深挖主力**（无限次） |
+| 51job 网才 B 端搜索（可选） | `opencli ehire search "<词>" --format json`（仅 `ehire.51job.com`，禁用 C 端 `51job`） | candidateId/name/age/expYears/degree/city/currentTitle/currentCompany/salary | 脱敏 | 单 Tab 低频（4–10s 抖动） | 传统行业/硬件/区域人才补充 |
+| 51job 网才免费脱敏简历（可选） | `opencli ehire resume <candidateId> --format json` | 免费脱敏在线履历（`creditConsumed=0`） | 脱敏 | 物理隔离扣点下载接口 | 免费深挖补充（遇扣点弹层立即停） |
+| 智联企业 B 端搜索（可选） | `opencli zhaopin-hr search "<词>" --format json`（仅 `rd6.zhaopin.com`，`Strategy.INTERCEPT`） | candidateId/name/age/expYears/degree/city/currentTitle/currentCompany/salary | 脱敏 | 低频（3–8s 抖动） | 制造/区域/综合白领人才补充 |
+| 智联企业免费脱敏简历（可选） | `opencli zhaopin-hr resume <candidateId> --format json` | 免费脱敏在线履历（`creditConsumed=0`） | 脱敏 | 物理隔离扣点下载接口 | 免费深挖补充（遇扣点弹层立即停） |
 
 ## 关键坑（都踩过）
 
@@ -33,7 +37,8 @@
 7. **Python 读中文源码**：Windows 默认 GBK 会把中文搞坏 → `PYTHONUTF8=1 python -X utf8 script.py`。
 8. **猎聘境外 IP 拦截**：扫码成功不代表业务可用；VPN／整机隧道可能使页面进入 `/secure/intercept-abroad-ip`。先停止，由用户调整为直连并确认恢复，不靠重登或反复搜索试探。
 9. **猎聘主页面清空为 `about:blank`**：停止自动化并保留浏览器与登录态；不自动刷新、重登或重发。不要把历史版本的修复结论当作本次根因，涉及发送时先核验平台记录。
-10. **禁止用宿主浏览器工具替代 `boss` / `liepin` CLI。** 不得改用宿主浏览器扩展（如 Cindy `user-browser`）或通用浏览器自动化工具替代 CLI，也不要把后台窗口下的空白简历截图或候选人身份与 DOM 不一致的画面当作有效证据。
+10. **禁止用宿主浏览器工具替代 `boss` / `liepin` CLI 或 OpenCLI B 端 adapter。** 不得改用宿主浏览器扩展（如 Cindy `user-browser`）或通用浏览器自动化工具替代 CLI，也不要把后台窗口下的空白简历截图或候选人身份与 DOM 不一致的画面当作有效证据。
+11. **51job 网才 (`ehire`) 与智联企业端 (`zhaopin-hr`) 严禁无头、严禁复用 C 端、严禁调研期扣点。** 开工前须确认 `opencli doctor` 显示 Browser Bridge 已连接本机真实有头 Chrome；51job 命中阿里云 WAF 滑块或智联遇验证码时立即停止，不重试；调研期只调用只读 `search`/`resume`（物理隔离下载/查看联系方式接口）。
 
 ## 每候选人数据 schema
 

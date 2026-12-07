@@ -9,9 +9,66 @@ import { recordProgress } from './progress.mjs';
 import { readSafeWorkspaceFile, sanitizeWorkspaceMessage } from './workspace-io.mjs';
 
 const VALID_TARGET_STEPS = new Set(['sourcing', 'screen', 'greet', 'report', 'complete']);
+export const SUPPORTED_CHANNELS = Object.freeze(['boss', 'liepin', 'ehire', 'zhaopin-hr']);
+const FORBIDDEN_C_SIDE_CHANNELS = new Set(['51job', 'we.51job.com', 'zhaopin', 'sou.zhaopin.com']);
+
+const CHANNEL_GREET_POLICIES = {
+  boss: {
+    channel: 'boss',
+    verifyCommand: 'boss list',
+    dryRunSupported: true,
+    creditCircuitBreaker: false
+  },
+  liepin: {
+    channel: 'liepin',
+    verifyCommand: 'liepin chatmsg',
+    dryRunSupported: false,
+    creditCircuitBreaker: false
+  },
+  ehire: {
+    channel: 'ehire',
+    domain: 'ehire.51job.com',
+    verifyCommand: 'opencli ehire chatmsg <candidateId>',
+    dryRunCommand: 'opencli ehire greet <candidateId> --message "<话术>" --dry-run',
+    dryRunSupported: true,
+    creditCircuitBreaker: true,
+    headfulOnly: true
+  },
+  'zhaopin-hr': {
+    channel: 'zhaopin-hr',
+    domain: 'rd6.zhaopin.com',
+    verifyCommand: 'opencli zhaopin-hr chatmsg <candidateId>',
+    dryRunCommand: 'opencli zhaopin-hr greet <candidateId> --message "<话术>" --dry-run',
+    dryRunSupported: true,
+    creditCircuitBreaker: true,
+    headfulOnly: true
+  }
+};
 
 const gateError = (code, message, status = 409, exitCode = 2, extra = {}) =>
   Object.assign(new Error(message), { code, status, exitCode, ...extra });
+
+export function normalizeChannel(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+  const token = String(raw).trim().toLowerCase();
+  if (FORBIDDEN_C_SIDE_CHANNELS.has(token)) {
+    throw gateError(
+      'CHANNEL_C_SIDE_FORBIDDEN',
+      `禁止使用 C 端渠道名「${token}」：前程无忧与智联必须严格使用 B 端渠道 ehire（ehire.51job.com）或 zhaopin-hr（rd6.zhaopin.com）`,
+      400,
+      2
+    );
+  }
+  if (!SUPPORTED_CHANNELS.includes(token)) {
+    throw gateError(
+      'CHANNEL_INVALID',
+      `无效渠道「${token}」（支持：${SUPPORTED_CHANNELS.join(' | ')}）`,
+      400,
+      1
+    );
+  }
+  return token;
+}
 
 /**
  * Hard state-machine precondition gate for daily recruiting steps.
@@ -176,11 +233,12 @@ export async function checkDailyStep({
  * Hard pre-check before sending any outbound greeting to a candidate.
  * Refuses unless explicit current-run auth is present AND candidate is already in ledger with status「初筛通过」.
  */
-export async function precheckGreet({ workspace, role, name, auth, runId } = {}) {
+export async function precheckGreet({ workspace, role, name, auth, channel, runId } = {}) {
   const root = await resolveWorkspace(workspace);
   const candidateName = typeof name === 'string' ? name.trim() : '';
   const roleQuery = typeof role === 'string' ? role.trim() : '';
   const authText = typeof auth === 'string' ? auth.trim() : '';
+  const normalizedChannel = normalizeChannel(channel);
 
   if (!roleQuery || !candidateName) {
     throw gateError('GREET_INPUT_INVALID', '必须提供 --role 与 --name', 400, 1);
@@ -238,6 +296,7 @@ export async function precheckGreet({ workspace, role, name, auth, runId } = {})
     allowed: true,
     runId: runId ?? null,
     auth: authText,
+    ...(normalizedChannel ? { channel: normalizedChannel, channelPolicy: CHANNEL_GREET_POLICIES[normalizedChannel] } : {}),
     candidate: {
       name: candidate.name,
       roleId: candidate.roleId,
@@ -252,13 +311,15 @@ export async function precheckGreet({ workspace, role, name, auth, runId } = {})
 
 /**
  * Atomically commits a verified outbound greeting to both `dedup-ledger.csv` and the active run's `greet` receipt.
- * Requires `--verified-session` evidence from `boss list` / `liepin chatmsg` to prevent silent-failure false positives.
+ * Requires `--verified-session` evidence from `boss list` / `liepin chatmsg` / `opencli ehire chatmsg` / `opencli zhaopin-hr chatmsg`
+ * to prevent silent-failure false positives.
  */
-export async function commitGreet({ workspace, role, name, verifiedSession, round, runId } = {}) {
+export async function commitGreet({ workspace, role, name, verifiedSession, channel, round, runId } = {}) {
   const root = await resolveWorkspace(workspace);
   const candidateName = typeof name === 'string' ? name.trim() : '';
   const roleQuery = typeof role === 'string' ? role.trim() : '';
   const evidence = typeof verifiedSession === 'string' ? verifiedSession.trim() : '';
+  const normalizedChannel = normalizeChannel(channel);
 
   if (!roleQuery || !candidateName) {
     throw gateError('GREET_INPUT_INVALID', '必须提供 --role 与 --name', 400, 1);
@@ -266,7 +327,7 @@ export async function commitGreet({ workspace, role, name, verifiedSession, roun
   if (!evidence) {
     throw gateError(
       'GREET_UNVERIFIED',
-      '缺少平台会话回读核验证据（--verified-session），CLI 显示成功不算数，必须回读 boss list / liepin chatmsg 后再提交',
+      '缺少平台会话回读核验证据（--verified-session），CLI 显示成功不算数，必须回读 boss list / liepin chatmsg / opencli ehire chatmsg / opencli zhaopin-hr chatmsg 后再提交',
       409,
       2
     );
@@ -293,7 +354,7 @@ export async function commitGreet({ workspace, role, name, verifiedSession, roun
     name: candidateName,
     status: '已打招呼',
     round: round ?? candidate.round,
-    note: `已核验会话：${evidence}`
+    note: normalizedChannel ? `已核验会话（${normalizedChannel}）：${evidence}` : `已核验会话：${evidence}`
   });
 
   let runRecorded = false;
@@ -337,6 +398,7 @@ export async function commitGreet({ workspace, role, name, verifiedSession, roun
     canonicalRole: updated.canonicalRole,
     previousStatus: updated.previousStatus,
     status: updated.status,
+    ...(normalizedChannel ? { channel: normalizedChannel } : {}),
     verifiedSession: evidence,
     runRecorded
   };
@@ -385,24 +447,26 @@ export async function dailyGateCLI(argv) {
     });
   }
   if (command === 'precheck-greet') {
-    const flags = parseFlags(rest, ['workspace', 'role', 'name', 'auth', 'run']);
+    const flags = parseFlags(rest, ['workspace', 'role', 'name', 'auth', 'channel', 'run']);
     if (!flags.workspace) throw gateError('GATE_INPUT_INVALID', '必须显式指定 --workspace', 400, 1);
     return precheckGreet({
       workspace: flags.workspace,
       role: flags.role,
       name: flags.name,
       auth: flags.auth,
+      channel: flags.channel,
       runId: flags.run
     });
   }
   if (command === 'commit-greet') {
-    const flags = parseFlags(rest, ['workspace', 'role', 'name', 'verified-session', 'round', 'run']);
+    const flags = parseFlags(rest, ['workspace', 'role', 'name', 'verified-session', 'channel', 'round', 'run']);
     if (!flags.workspace) throw gateError('GATE_INPUT_INVALID', '必须显式指定 --workspace', 400, 1);
     return commitGreet({
       workspace: flags.workspace,
       role: flags.role,
       name: flags.name,
       verifiedSession: flags['verified-session'],
+      channel: flags.channel,
       round: flags.round,
       runId: flags.run
     });

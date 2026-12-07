@@ -1,0 +1,61 @@
+{
+  "site": "zhaopin-hr",
+  "domain": "rd6.zhaopin.com",
+  "status": "pending_live_capture",
+  "verified_at": null,
+  "forbidden_c_side_hosts": [
+    "www.zhaopin.com",
+    "sou.zhaopin.com",
+    "i.zhaopin.com",
+    "m.zhaopin.com",
+    "jobs.zhaopin.com"
+  ],
+  "forbidden_credit_patterns": [
+    "download",
+    "buy-resume",
+    "deduct",
+    "unlock",
+    "get-phone",
+    "view-contact",
+    "export-resume",
+    "consume",
+    "pay"
+  ],
+  "endpoints": {
+    "joblist": {
+      "url": "https://rd6.zhaopin.com/app/position/list",
+      "strategy": "intercept",
+      "intercept_pattern": "position",
+      "verified_at": null,
+      "notes": "Uses Strategy.INTERCEPT to capture browser-signed XHR responses (x-zp-*)."
+    },
+    "inbox": {
+      "url": "https://rd6.zhaopin.com/app/im/index",
+      "strategy": "intercept",
+      "intercept_pattern": "session",
+      "verified_at": null,
+      "notes": "Read-only IM session & delivery inbox via Strategy.INTERCEPT."
+    },
+    "search": {
+      "url": "https://rd6.zhaopin.com/app/search/index",
+      "strategy": "intercept",
+      "intercept_pattern": "search",
+      "verified_at": null,
+      "notes": "Read-only talent search via Strategy.INTERCEPT (no forged signatures)."
+    },
+    "resume": {
+      "url": "https://rd6.zhaopin.com/resume/detail",
+      "strategy": "intercept",
+      "intercept_pattern": "resume",
+      "verified_at": null,
+      "notes": "Free desensitized online resume preview only; physically isolated from paid download/contact APIs."
+    },
+    "chatmsg": {
+      "url": "https://rd6.zhaopin.com/app/im/index",
+      "strategy": "intercept",
+      "intercept_pattern": "message",
+      "verified_at": null,
+      "notes": "Read-back IM messages for daily-gate.mjs commit-greet --verified-session."
+    }
+  }
+}

@@ -2,10 +2,11 @@
 name: resume-review
 description: >
   简历收取与评估：用户丢来 PDF/图片/文本简历（单份或批量），或说“查一下飞书邮箱
-  最近三天的猎聘/BOSS 简历邮件”、“把邮箱简历下载后 review”时使用。也处理“帮我看看
-  这份简历”、“这人符合 XX 岗吗”、“按新规评一下”与评级回查。可从飞书邮箱读取近期来自
-  猎聘网/BOSS 直聘的简历邮件，去重下载附件到本地工作区，再按 CONTEXT.md 现行标准评估、
-  落面试档案并更新台账。区别于 recruit-daily：后者处理招聘平台内的每日增量与沟通。
+  最近三天的猎聘/BOSS/51job/智联简历邮件”、“把邮箱简历下载后 review”时使用。也处理
+  “帮我看看这份简历”、“这人符合 XX 岗吗”、“按新规评一下”与评级回查。可从飞书邮箱读取
+  近期来自猎聘网/BOSS 直聘/前程无忧（51job）/智联招聘的简历邮件，去重下载附件到本地
+  工作区，再按 CONTEXT.md 现行标准评估、落面试档案并更新台账。区别于 recruit-daily：
+  后者处理招聘平台内的每日增量与沟通。
 ---
 
 # 简历收取与评估（单份深评 / 批量 review）
@@ -35,7 +36,7 @@ node skills/recruit-board/scripts/role-context.mjs --workspace "<workspace>" --r
 ## 输入路由
 
 - 用户已提供本地文件/文本：直接进入“评估流程”。
-- 用户明确要求查飞书邮箱、收取猎聘/BOSS 简历或自动下载邮件附件：先跑“飞书邮箱收取”，再将成功下载的文件全部交给评估流程。
+- 用户明确要求查飞书邮箱、收取猎聘/BOSS/51job/智联简历或自动下载邮件附件：先跑“飞书邮箱收取”，再将成功下载的文件全部交给评估流程。
 - 用户只说“review 简历”而未要求查邮箱：不自作主张扫邮箱。
 
 ## 飞书邮箱收取（可选前置流程）
@@ -44,8 +45,14 @@ node skills/recruit-board/scripts/role-context.mjs --workspace "<workspace>" --r
 
 1. **确认身份与命令**：用 user 身份访问当前用户邮箱。首次调用前依次跑 `lark-cli mail user_mailboxes profile -h`、`lark-cli mail +triage -h`、`lark-cli mail +messages -h` 和 `lark-cli mail user_mailbox.message.attachments download_url -h`；不猜 flag。若缺认证/权限，有 `lark-shared` 时按其做最小 scope 授权，否则根据错误中的 `permission_violations` 运行 `lark-cli auth login --scope "<missing_scope>"`，将授权链接交给用户；不跳过权限检查。
 2. **确定时间窗**：“最近三天”默认指执行时刻往前 72 小时，用当前工作区时区生成带时区的 ISO 8601 `start_time`/`end_time`；用户给了其他范围则以用户为准。
-3. **服务端缩小范围**：分别用 `+triage --query "bosszhipin"` 和 `+triage --query "lietou"` 各查一次（BOSS 简历/候选人卡片通知实际发自 `cv@service.bosszhipin.com`，猎聘发自 `*.lietou-edm.com`；用 `zhipin.com`/`liepin.com` 做 query 会因分词而 0 命中，实测踩过坑）；对用户已确认的额外域名也各查一次。每次都加 `--format json --max 400` 与 `INBOX` + `has_attachment:true` + 时间窗 filter，合并去重摘要结果。`--query` 会服务端匹配 from/to/subject/body，下一步仍必须用摘要发件域过滤；不把未命中邮件的正文拉到本地。任一查询达到 400 封上限时不宣称全量完成，改用更短时间分段重查或明确报告截断。
-4. **先验发件域，再读正文**：仅保留摘要中发件地址的域名**等于或以** `.bosszhipin.com` / `.zhipin.com` / `.liepin.com` / `.lietou-edm.com` 结尾的邮件（如 `service.bosszhipin.com`、`mail7.lietou-edm.com`）。其他域名必须由用户确认后写入 `runtime/resumes/mail-source-allowlist.txt` 才可使用，不凭显示名、主题或正文自动放行。⚠️ 招聘平台的 EDM/营销邮件也走这些域（如 `*.lietou-edm.com` 的推广信），域名过关后**必须再以主题/正文确认它确为携带候选人简历的邮件**，不是简历邮件的一律跳过。对通过域名初筛的 `message_id` 一次用 `+messages --html=false --format json`。
+3. **服务端缩小范围**：按渠道分别用以下 `--query` 各查一次，再合并去重摘要结果（不把未命中邮件的正文拉到本地）：
+   - BOSS 直聘：`+triage --query "bosszhipin"`（实际发自 `cv@service.bosszhipin.com`，用 `zhipin.com` 会因分词 0 命中）
+   - 猎聘：`+triage --query "lietou"`（实际发自 `*.lietou-edm.com`，用 `liepin.com` 会因分词 0 命中）
+   - 前程无忧（51job）：`+triage --query "51job"`（网才投递/简历转发发自 `51job.com` / `*.51job.com`，如 `resume@51job.com`、`service@51job.com`、`*@ehire.51job.com`、`*@mail.51job.com`）
+   - 智联招聘：`+triage --query "zhaopinmail"` 与 `+triage --query "zhaopin"` 各查一次（企业端投递/简历转发发自 `zhaopinmail.com` / `*.zhaopinmail.com` 或 `zhaopin.com` / `*.zhaopin.com`，双词检索避免分词漏命中）
+   - 对用户已确认的额外域名也各查一次。
+   每次都加 `--format json --max 400` 与 `INBOX` + `has_attachment:true` + 时间窗 filter（注：部分 51job/智联投递通知把脱敏简历直接嵌在邮件 HTML 正文中而无附件；若用户明确要求也收取无附件的 51job/智联正文投递邮件，再额外补跑一次不带 `has_attachment:true` 的 `+triage` 并在汇总中单独标注）。`--query` 会服务端匹配 from/to/subject/body，下一步仍必须用摘要发件域过滤。任一查询达到 400 封上限时不宣称全量完成，改用更短时间分段重查或明确报告截断。
+4. **先验发件域，再读正文**：仅保留摘要中发件地址的域名**等于或以** `.bosszhipin.com` / `.zhipin.com` / `.liepin.com` / `.lietou-edm.com` / `.51job.com`（含精确域 `51job.com`） / `.zhaopinmail.com`（含精确域 `zhaopinmail.com`） / `.zhaopin.com`（含精确域 `zhaopin.com`）结尾的邮件（如 `service.bosszhipin.com`、`mail7.lietou-edm.com`、`ehire.51job.com`、`service.zhaopinmail.com`）。其他域名必须由用户确认后写入 `runtime/resumes/mail-source-allowlist.txt` 才可使用，不凭显示名、主题或正文自动放行。⚠️ 四家平台的 EDM/营销/续费/账单/安全通知邮件也走这些域（如 `*.lietou-edm.com`、`*.51job.com`、`*.zhaopinmail.com` 的推广信），域名过关后**必须再以主题/正文确认它确为携带候选人简历或投递通知的邮件**，不是简历邮件的一律跳过。对通过域名初筛的 `message_id` 一次用 `+messages --html=false --format json`。
 5. **安全筛附件**：检查 `security_level.is_risk` 与 `security_level.risk_banner_reason`。任何 `is_risk:true`（包括 `UNAUTH_EXTERNAL`、`PHISHING`、`MALICIOUS_ATTACHMENT`、`MALICIOUS_URL`、`IMPERSONATE_DOMAIN` 或 `IMPERSONATE_PARTNER`）都不自动下载，记录原因并交用户人工处理；用户确认域名也不能覆盖当前邮件的风险标记。只选 `is_inline:false` 且扩展名/实际格式为 PDF、DOC/DOCX、RTF、TXT、JPG/JPEG 或 PNG 的普通简历附件；跳过内嵌图、空文件、压缩包、可执行文件、仅含外链的邮件和格式不明文件。
 6. **去重下载**：下载目录固定为 `runtime/resumes/inbox/YYYY-MM-DD/`，索引为 `runtime/resumes/mail-import-index.csv`（`message_id,attachment_id,sha256,local_path,received_at,source`）。先用 `message_id + attachment_id` 查索引；未命中才调 `download_url`。将不可信文件名清洗为安全 basename，不把它直接拼进 shell 命令。下载至临时文件，检查 HTTP 成功、大小非 0、`file` 类型与扩展名基本一致，计算 SHA-256；已有同 hash 时复用原路径，否则以 `<安全主文件名>--<sha256前12位>.<ext>` 作为唯一目标名，若目标已存在则验证 hash 后复用，绝不覆盖。只有成功校验后才 append 索引。
 7. **交接 review**：把“本次新下载 + 索引命中的已有文件”作为本轮输入，立即进入下方评估流程。不因为重复邮件重复建台账；对已有候选人按去重键更新而非新增。
@@ -68,7 +75,7 @@ node skills/recruit-board/scripts/role-context.mjs --workspace "<workspace>" --r
    - **评级** ⭐~⭐⭐⭐（与台账同一套语义）+ 一句话结论先行 + 建议动作（约面 / 观望 / 婉拒待确认）
 4. **落档案**：单份深评或批量中的"约面"级候选，按 `_shared/templates/interview-record.md` 写入
    `03-interview/<姓名>.md`（已存在则更新对应节，不重建）。本地或平台缓存中的原始文件在身份核实后用 `recruit-board/scripts/materials.mjs` 归档到工作区，保留来源、内容 hash 和原件；邮箱已下载文件可直接复用。将原始简历、面试档案和 brief 分类别明确关联到原人岗 ID，格式与接口见看板 `references/configuration.md`，不把 brief 当简历。
-5. **更新台账** `02-sourcing/dedup-ledger.csv`：先用 `ledger.mjs lookup` 查重（自动识别岗位别名与既往状态），再用 `ledger.mjs upsert` 增记或更新（禁止手改 CSV 行；标准状态先用 `ledger.mjs statuses` 核对；来源轮次记 `YYYYMMDD猎头` / `YYYYMMDD内推` / `YYYYMMDD猎聘邮件` / `YYYYMMDDBOSS邮件` 等，简历路径填本地相对路径；终态阶段 `ended`/`joined` 默认受保护不被覆盖，除非显式传 `--force-update`）。台账是唯一事实源：
+5. **更新台账** `02-sourcing/dedup-ledger.csv`：先用 `ledger.mjs lookup` 查重（自动识别岗位别名与既往状态），再用 `ledger.mjs upsert` 增记或更新（禁止手改 CSV 行；标准状态先用 `ledger.mjs statuses` 核对；来源轮次记 `YYYYMMDD猎头` / `YYYYMMDD内推` / `YYYYMMDD猎聘邮件` / `YYYYMMDDBOSS邮件` / `YYYYMMDD51job邮件` / `YYYYMMDD智联邮件` 等，简历路径填本地相对路径；终态阶段 `ended`/`joined` 默认受保护不被覆盖，除非显式传 `--force-update`）。台账是唯一事实源：
    ```bash
    node skills/recruit-board/scripts/ledger.mjs lookup --workspace "<workspace>" --name "<姓名>" [--role "<role_id或岗位名>"]
    node skills/recruit-board/scripts/ledger.mjs upsert --workspace "<workspace>" --role "<role_id或岗位名>" --name "<姓名>" --status "<标准状态>" --bg "<现职/背景>" --rating "<评级>" --round "<轮次>" [--resume "<路径>"] [--note "<事实与原因>"]

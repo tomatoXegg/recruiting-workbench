@@ -1,14 +1,14 @@
 ---
 name: recruit-daily
 description: >
-  每日招聘流水线：把"查 boss+猎聘未读 → 双通道主动寻源 → 硬规则初筛 → 打招呼 → 补台账 → 出日报"
+  每日招聘流水线：把"查 boss+猎聘(+可选 51job 网才 ehire / 智联企业端 zhaopin-hr)未读 → 多通道主动寻源 → 硬规则初筛 → 打招呼 → 补台账 → 出日报"
   串成一条流水线。当用户说"处理今天的招聘"、"有没有未处理人选"、"帮我找找 X 岗的人"、
   "给合适的人打招呼"、"出今天的招聘日报"，或在招聘工作区做任何寻源/初筛/建档动作时使用。
 ---
 
 # recruit-daily —— 每日招聘流水线
 
-每日主力动作：把 Boss 直聘 + 猎聘两个渠道的「查未读 → 主动寻源 → 初筛 → 打招呼 → 建档 → 出日报」串成一条流水线。
+每日主力动作：把 Boss 直聘 + 猎聘（以及可选接入的 51job 网才 B 端 `opencli ehire` + 智联企业 B 端 `opencli zhaopin-hr`）的「查未读 → 主动寻源 → 初筛 → 打招呼 → 建档 → 出日报」串成一条流水线。
 
 网页开工（默认）：确认用户招聘工作区后，按 [`../recruit-board/references/hosts.md`](../recruit-board/references/hosts.md) 统一接入；脚本可用时为 `daily` 先 start、保存 run id 并进入真实步骤，在耗时寻源前确认服务并打开或复用网页，同时交付本轮链接。步骤、降级和记录命令遵循 [`共享进度协议`](../recruit-board/references/progress.md)，按下方完成判据结束各步，跳步写理由，整轮无法继续而等待授权时记 `wait`。
 
@@ -38,11 +38,12 @@ node skills/recruit-board/scripts/role-context.mjs --workspace "<workspace>" --r
 
 ## 主流程（按需跳步）
 
-Boss 与猎聘的寻源、查未读和读简历必须通过 `boss` / `liepin` CLI 执行，不得降级为宿主自带浏览器工具（如 Cindy `user-browser`），原因与后台运行规则见 [`references/channels.md`](references/channels.md)。
+Boss 与猎聘的寻源、查未读和读简历必须通过 `boss` / `liepin` CLI 执行；已接入前程无忧网才 B 端 / 智联企业 B 端时，必须通过 OpenCLI 自定义 B 端 adapter（`opencli ehire` / `opencli zhaopin-hr`，严禁复用 C 端 `opencli 51job` 或无头模式）执行，不得降级为宿主自带浏览器工具（如 Cindy `user-browser`），原因与后台运行规则见 [`references/channels.md`](references/channels.md)。
 
 1. **查未处理**：
    - `boss list --unread`（角标 > 0 才有）
    - `liepin chatlist --json`，过滤 `unread_count` 非 "0"。
+   - （可选，已接入 OpenCLI B 端且 `opencli doctor` 通过时）：`opencli ehire inbox --unread --format json`、`opencli zhaopin-hr inbox --unread --format json`。
    - **当前聚焦岗位的未读**：按单岗硬条件表当场判定并走 `ledger.mjs upsert` 落台账（绝不自动点"不合适"）。
    - **其他未梳理岗位的未读**：不污染 `CONTEXT.md`，也不建散落 `inbox-*.md`，统一走 `ledger.mjs upsert --inbox --status 待确认` 暂存入台账。
 
@@ -58,12 +59,13 @@ Boss 与猎聘的寻源、查未读和读简历必须通过 `boss` / `liepin` CL
 5. **打招呼（必须过硬门禁，严禁先打后筛或漏入账）**：
    - 打招呼前**必须先过硬门禁**：
      ```bash
-     node skills/recruit-board/scripts/daily-gate.mjs precheck-greet --workspace "<workspace>" --role "<role_id>" --name "<姓名>" --auth "<本轮用户授权原话>" --run "<runId>"
+     node skills/recruit-board/scripts/daily-gate.mjs precheck-greet --workspace "<workspace>" --role "<role_id>" --name "<姓名>" --auth "<本轮用户授权原话>" [--channel boss|liepin|ehire|zhaopin-hr] --run "<runId>"
      ```
-     门禁会自动校验：① 已有本轮明确授权；② 候选人已在台账且状态为 `初筛通过`（未入账/已排除/已触达直接退出码 `2` 拦截）；并返回本岗 `交互钩子` 用于差异化话术。
-   - 平台发送并回读 `boss list` / `liepin chatmsg` 核实会话建立后，**必须**调用原子提交命令同时推进台账与 `greet` 收据：
+     门禁会自动校验：① 已有本轮明确授权；② 候选人已在台账且状态为 `初筛通过`（未入账/已排除/已触达直接退出码 `2` 拦截）；③ 若传 `--channel`，自动拦截 C 端误用（`51job`/`zhaopin`）并返回 B 端安全策略与本岗 `交互钩子` 用于差异化话术。
+   - **51job 网才（`ehire`）与智联企业端（`zhaopin-hr`）额外红线**：先跑 `opencli <ehire|zhaopin-hr> greet <candidateId> --message "<话术>" --dry-run` 验证定位与扣点熔断；真实发送必须显式带 `--confirm --auth "<本轮授权>"`，遇任何扣点/下载数/智联币弹层硬熔断并立即停手回报用户。
+   - 平台发送并回读 `boss list` / `liepin chatmsg` / `opencli ehire chatmsg <candidateId>` / `opencli zhaopin-hr chatmsg <candidateId>` 核实会话建立后，**必须**调用原子提交命令同时推进台账与 `greet` 收据：
      ```bash
-     node skills/recruit-board/scripts/daily-gate.mjs commit-greet --workspace "<workspace>" --role "<role_id>" --name "<姓名>" --verified-session "<平台会话回读证据>" --run "<runId>"
+     node skills/recruit-board/scripts/daily-gate.mjs commit-greet --workspace "<workspace>" --role "<role_id>" --name "<姓名>" --verified-session "<平台会话回读证据>" [--channel boss|liepin|ehire|zhaopin-hr] --run "<runId>"
      ```
 
 6. **核验台账闭环** `02-sourcing/dedup-ledger.csv`（唯一事实源）：
@@ -79,7 +81,7 @@ Boss 与猎聘的寻源、查未读和读简历必须通过 `boss` / `liepin` CL
 8. **推日报卡片（可选补充）**：没 IM 通道 → 记 `skip --reason "无 IM 通道"`，别伪造推送。
 
 9. **一键回填搜索词热卡与冷日志 + 收尾关单门禁**：
-   - 跑完寻源后**必须**执行一键回填（同时追加冷日志并原地覆写 ≤15 行热卡，自动校验 `_internal` ≤ 20 KB）：
+   - 跑完寻源后**必须**执行一键回填（同时追加冷日志并原地覆写 ≤15 行热卡，自动校验 `_internal` ≤ 20 KB；`--channel` 按实际跑过的渠道填 `boss+liepin`、`boss+liepin+ehire+zhaopin-hr`、`ehire`、`zhaopin-hr` 等，禁止填 C 端名 `51job`/`zhaopin`）：
      ```bash
      node skills/recruit-board/scripts/keywords.mjs backfill --workspace "<workspace>" --role "<role_id>" --round "<轮次如R1>" --channel "boss+liepin" --valid "<有效词>" --invalid "<无效词>" --positive "<积极信号>" --reject "<拒绝模式>" --date "YYYY-MM-DD" --run "<runId>"
      ```

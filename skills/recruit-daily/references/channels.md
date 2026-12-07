@@ -1,7 +1,7 @@
-# 双通道寻源命令与坑
+# 多通道寻源命令与坑（Boss + 猎聘 + 可选 51job 网才 ehire / 智联企业端 zhaopin-hr）
 
-命令细节的权威是 `boss help` / `liepin help`；这里只放**编排流程实际用到的调用形态**和实测踩过的坑。
-两个 CLI 都驱动本机真实浏览器（Chrome/Edge），需要先各跑一次 `boss login` / `liepin login` 扫码登录，登录态持久化。
+命令细节的权威是 `boss help` / `liepin help` / `opencli ehire -h` / `opencli zhaopin-hr -h`；这里只放**编排流程实际用到的调用形态**和实测踩过的坑。
+四家渠道全部驱动本机**真实有头浏览器**（Boss/猎聘各自运行一次 `boss login` / `liepin login`；`ehire` / `zhaopin-hr` 通过 OpenCLI Browser Bridge 复用本机已登录的真实 Chrome）。
 
 ## Boss 直聘（装的是 fork：`Viy1204/boss-cli` / `@viyzhu/boss-cli-fork`）
 
@@ -77,18 +77,62 @@
 - **猎聘境外 IP 拦截**：即使扫码成功，VPN／整机隧道仍可能导致“检测到您当前网络地址在境外”。由用户关闭代理或将 `*.liepin.com` 配置为直连后再确认页面恢复；不要反复登录试探。
 - **猎聘主页面变成 `about:blank`**：立即停止自动化，保留浏览器与登录态，不自动刷新、重登或重发。历史版本与调试订阅有关，但升级成功不等于当前触发原因已排除；已有发送动作须先核验结果，再由用户决定是否恢复。
 
+## 前程无忧网才 B 端（`opencli ehire`，域名 `ehire.51job.com`，可选）
+
+> ⛔ **严格区分 B 端与 C 端**：必须使用本仓库提供的自定义 B 端 adapter `ehire`（`ehire.51job.com`）。**严禁复用 OpenCLI 内置的 C 端 `51job`（`we.51job.com`）**；adapter 源码内置域名护栏，命中 C 端域直接报错拦截。
+
+| 目的 | 命令 | 权限 |
+|---|---|---|
+| 在招职位列表 | `opencli ehire joblist --format json` | `read` |
+| 查收件箱 / 未读投递 | `opencli ehire inbox --unread --format json` | `read` |
+| B 端人才库搜索 | `opencli ehire search "<关键词>" [--city <城市>] [--page 1] [--limit 20] --format json` | `read` |
+| 免费脱敏在线简历预览 | `opencli ehire resume <candidateId> --format json` | `read`（物理隔离扣点接口） |
+| 回读会话记录（核验打招呼） | `opencli ehire chatmsg <candidateId> --format json` | `read` |
+| 受控打招呼（先预演） | `opencli ehire greet <candidateId> --message "<话术>" [--job <jobId>] --dry-run` | `write` |
+| 受控打招呼（授权真发） | `opencli ehire greet <candidateId> --message "<话术>" [--job <jobId>] --confirm --auth "<本轮授权>"` | `write` |
+
+关键行为、风控节奏与扣点红线：
+- **单 Tab 复用降阿里云 WAF 滑块**：`ehire` 全部命令声明 `siteSession: 'persistent'` 且在同一 Tab 原地导航，禁止并发多开 Tab。单批搜索建议 ≤10 次，每次间隔 4–10 秒随机抖动；每 10 次搜索/预览后停顿 30–60 秒。
+- **命中阿里云 WAF 滑块 / 登录页立刻停手**：检测到 `nc_1_n1z`、`punish?x5secdata`、`滑动验证`、`MainLogin` 时 adapter 自动抛出错误并停止——**严禁自动重试或试图绕过滑块**，请用户在有头 Chrome 中手动完成验证/登录后再恢复。
+- **扣点物理隔离**：`ehire resume` 只看免费脱敏在线简历，代码级封禁所有含 `download` / `unlock` / `contact` / `phone` / `deduct` / `pay` 的接口及扣点弹层，绝不自动下载简历或查看联系方式。
+- **打招呼三步硬纪律**：① `daily-gate.mjs precheck-greet --channel ehire` → ② `opencli ehire greet ... --dry-run`（遇扣点/下载数/充值弹层硬熔断）→ ③ 授权真发后**必须**跑 `opencli ehire chatmsg <candidateId>` 回读核验，再执行 `daily-gate.mjs commit-greet --channel ehire --verified-session "<回读证据>"`。
+- 台账备注写入 `eid=<candidateId>` 方便后续查简历与会话回读。
+
+## 智联招聘企业 B 端（`opencli zhaopin-hr`，域名 `rd6.zhaopin.com`，可选）
+
+> ⛔ **严格区分 B 端与 C 端**：必须使用自定义 B 端 adapter `zhaopin-hr`（`rd6.zhaopin.com`），严禁访问 C 端 `www.zhaopin.com` / `sou.zhaopin.com`。
+
+| 目的 | 命令 | 权限 |
+|---|---|---|
+| 在招职位列表 | `opencli zhaopin-hr joblist --format json` | `read` |
+| 查未读 IM / 投递 | `opencli zhaopin-hr inbox --unread --format json` | `read` |
+| B 端人才搜索 | `opencli zhaopin-hr search "<关键词>" [--city <城市>] [--page 1] [--limit 20] --format json` | `read` |
+| 免费脱敏在线简历预览 | `opencli zhaopin-hr resume <candidateId> --format json` | `read`（物理隔离扣点接口） |
+| 回读 IM 会话（核验打招呼） | `opencli zhaopin-hr chatmsg <candidateId> --format json` | `read` |
+| 受控打招呼（先预演） | `opencli zhaopin-hr greet <candidateId> --message "<话术>" [--job <jobId>] --dry-run` | `write` |
+| 受控打招呼（授权真发） | `opencli zhaopin-hr greet <candidateId> --message "<话术>" [--job <jobId>] --confirm --auth "<本轮授权>"` | `write` |
+
+关键行为、风控节奏与扣点红线：
+- **动态签名走 `Strategy.INTERCEPT`**：智联 B 端接口带 `x-zp-*` 动态签名，所有只读命令统一通过 OpenCLI `Strategy.INTERCEPT` 在真实有头 Chrome 中截获页面真实 XHR 响应，**禁止在 Node 端伪造签名直连**。
+- **风控节奏**：单批连续搜索 ≤12 次、每次间隔 3–8 秒随机抖动；简历预览建议单日 ≤200 份，速率 ≤3 份/分钟；遇验证码/安全验证/登录跳转立即停止并回报用户。
+- **扣点物理隔离与硬熔断**：`zhaopin-hr resume` 仅查看免费脱敏在线简历，硬编码拦截下载/解锁联系方式/智联币消耗路径；`zhaopin-hr greet` 强制支持 `--dry-run`，对“智联币/点数/下载数/余额不足/确认消耗”弹层做硬熔断，发送后必须经 `opencli zhaopin-hr chatmsg` 回读再过 `daily-gate.mjs commit-greet --channel zhaopin-hr`。
+- 台账备注写入 `zpid=<candidateId>` 方便后续跟进与回读。
+- **前置健康检查**：开工前先跑 `opencli doctor` 确认 Daemon 与 Chrome Browser Bridge 扩展均为 `connected`；未连接时先引导用户连接扩展，或先用 `resume-review` 飞书邮箱通道收取 51job/智联被动投递简历。
+
 ## 渠道分工
 
 哪个岗位哪边池子肥，是**跑出来的结论不是猜的**：每轮寻源后把"某岗某渠道有效/无效"的观察
 写进你自己的 `CONTEXT.md`（渠道结论沉淀在"已对齐决策"或岗位表备注），下轮按结论分配精力。
 没有结论之前，每岗两边都跑。
 
-## 两家都默认有头，绝对不要改成无头
+## 全部渠道默认有头，绝对不要改成无头
 
 | 平台 | 默认 | 依据 |
 |---|---|---|
 | **BOSS** | **有头**（可留后台，前置策略由 CLI 版本与配置决定） | 2026-08-19 实测：无头被判成「第三方辅助工具」并限制 web 端登录 |
 | **猎聘** | **有头**（2026-09-21 起，此前无头） | 2026-09-20 实测：连续无头调用后被判「行为异常」，302 到验证页、接口静默拦截 |
+| **51job 网才 (`ehire`)** | **有头真实 Chrome**（OpenCLI Browser Bridge） | 阿里云 WAF 对无头指纹与多 Tab 高频请求极度敏感，严禁无头 |
+| **智联企业端 (`zhaopin-hr`)** | **有头真实 Chrome**（OpenCLI Browser Bridge + `Strategy.INTERCEPT`） | 依赖真实浏览器生成 `x-zp-*` 签名并保持正常登录态，严禁无头 |
 
 有头浏览器窗口存在是正常的，但普通读取不应因此主动抢占前台。保持有头与留在后台是两件事，不能用改成无头的方式解决窗口打扰。
 
