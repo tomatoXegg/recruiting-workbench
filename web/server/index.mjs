@@ -11,6 +11,7 @@ import { checkBossCli, installBossCli, launchBossLogin, probeBossBrowserState, v
 import { checkLiepinCli, installLiepinCli, launchLiepinLogin, probeLiepinBrowserState, startLiepinInteractiveLogin, verifyLiepinLogin } from './connectors/liepin.mjs';
 import { exportCandidatesToCsv } from './exporter.mjs';
 import { archiveResumeBuffer, exportViyNineColumnCsv } from './engine/asset-archiver.mjs';
+import { buildRoleFacets, previewBatchJdFiles } from './parsers/jd-batch-importer.mjs';
 
 const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
 
@@ -378,16 +379,17 @@ export async function createWorkbenchServer({
 
       // --- Bootstrap ---
       if (method === 'GET' && pathname === '/api/bootstrap') {
-        const [settings, roles, navCounts] = await Promise.all([
+        const [settings, roleQuery, navCounts] = await Promise.all([
           store.getSettings(),
-          store.listRoles(),
+          store.queryRoles({}),
           store.computeNavCounts()
         ]);
         sendJson(res, 200, {
           csrfToken,
           dataDir: store.dataDir,
           settings: maskSettings(settings),
-          roles,
+          roles: roleQuery.roles,
+          roleFacets: roleQuery.facets,
           navCounts,
           platformStatus: monitor.getStatus(),
           jobs: jobRunner.listJobs()
@@ -486,8 +488,18 @@ export async function createWorkbenchServer({
 
       // --- Roles ---
       if (method === 'GET' && pathname === '/api/roles') {
-        const roles = await store.listRoles();
-        sendJson(res, 200, { roles });
+        const result = await store.queryRoles({
+          q: url.searchParams.get('q') || url.searchParams.get('query') || '',
+          status: url.searchParams.get('status') || '',
+          priority: url.searchParams.get('priority') || '',
+          city: url.searchParams.get('city') || '',
+          tag: url.searchParams.get('tag') || url.searchParams.get('skill') || '',
+          salaryBand: url.searchParams.get('salaryBand') || '',
+          minSalaryK: url.searchParams.get('minSalaryK') || '',
+          maxSalaryK: url.searchParams.get('maxSalaryK') || '',
+          sort: url.searchParams.get('sort') || ''
+        });
+        sendJson(res, 200, result);
         return;
       }
 
@@ -506,9 +518,53 @@ export async function createWorkbenchServer({
         return;
       }
 
+      if (method === 'POST' && pathname === '/api/roles/batch-import/preview') {
+        const body = await readJsonBody(req, 35 * 1024 * 1024);
+        const existingRoles = await store.listRoles();
+        const preview = previewBatchJdFiles({
+          files: Array.isArray(body.files) ? body.files : [],
+          existingRoles
+        });
+        sendJson(res, 200, preview);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/roles/batch-import/commit') {
+        const body = await readJsonBody(req, 35 * 1024 * 1024);
+        const committed = await store.batchImportRoles(
+          Array.isArray(body.items) ? body.items : [],
+          { defaultConflictPolicy: body.conflictPolicy || 'skip' }
+        );
+        const navCounts = await store.computeNavCounts();
+        sendJson(res, 200, {
+          ...committed,
+          facets: buildRoleFacets(committed.roles),
+          navCounts
+        });
+        return;
+      }
+
       const roleMatch = pathname.match(/^\/api\/roles\/([^/]+)$/);
       if (roleMatch) {
         const roleId = decodeURIComponent(roleMatch[1]);
+        if (method === 'GET') {
+          const role = await store.getRole(roleId);
+          if (!role) {
+            sendJson(res, 404, { error: '未找到指定岗位' });
+            return;
+          }
+          const candidates = await store.listCandidates({ roleId });
+          sendJson(res, 200, {
+            role,
+            candidateStats: {
+              total: candidates.length,
+              recommend: candidates.filter(c => c.decision === 'recommend').length,
+              maybe: candidates.filter(c => c.decision === 'maybe').length,
+              reject: candidates.filter(c => c.decision === 'reject').length
+            }
+          });
+          return;
+        }
         if (method === 'PUT') {
           const body = await readJsonBody(req);
           const role = await store.updateRole(roleId, body);
@@ -919,8 +975,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const preferredPort = portArgIdx >= 0
     ? Number.parseInt(args[portArgIdx + 1], 10) || 4318
     : Number.parseInt(process.env.PORT || '4318', 10) || 4318;
+  const dataDirArgIdx = args.indexOf('--data-dir');
+  const explicitDataDir = dataDirArgIdx >= 0 ? args[dataDirArgIdx + 1] : undefined;
 
-  const { server, store } = await createWorkbenchServer();
+  const { server, store } = await createWorkbenchServer({ dataDir: explicitDataDir });
   const actualPort = await listenWithFallback(server, preferredPort);
   const url = `http://127.0.0.1:${actualPort}`;
   console.log(`\n================================================`);

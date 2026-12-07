@@ -26,6 +26,24 @@ const candidateRoving = { search: { inst: null, cleanups: [] }, stage: { inst: n
 const drawerState = { page: null, group: 'all', listKind: 'decisions', itemId: null, returnFocus: null, listFocus: null, listScroll: 0, pageScroll: 0, expanded: new Set(), stack: [] };
 let roleRangeMessage = '';
 let runHighlightsRequest = 0, runHighlightsAbort = null;
+const roleCatalogState = {
+  data: null,
+  status: 'idle',
+  request: 0,
+  limit: 24,
+  filters: { query: '', status: 'all', priority: 'all', city: 'all', salaryMinK: '', skill: '', sort: 'default' }
+};
+const batchJdState = {
+  open: false,
+  step: 'upload',
+  files: [],
+  preview: null,
+  report: null,
+  busy: false,
+  returnFocus: null,
+  layerCleanup: null
+};
+let roleJdRequest = 0;
 const scopeSummary = scope => ({ active: '在招岗位汇总', following: '我的关注汇总', all: '全部岗位汇总' }[scope]);
 const unknownRole = role => !role.configured || !['在招', '已关闭', '已下架', '暂停', '待核'].includes(role.status);
 const stamp = value => {
@@ -85,6 +103,10 @@ function navigateWorkspace(target) {
   if (byId('cancel-role').disabled && activeView !== target) return;
   if (drawerState.page) closeWorkspaceDrawer(false);
   setWorkspaceNavTarget(target);
+  if (target === 'roles' && snapshot && !workspaceBlocked) {
+    renderRoleCatalog();
+    if (roleCatalogState.status === 'idle') void loadRoleCatalog();
+  }
   if (target === 'tasks') {
     byId('execution-records').open = true;
     if (snapshot && !workspaceBlocked) { renderRunResults(selectedRun()); void loadRunHighlights(); }
@@ -401,6 +423,7 @@ function overviewReading() {
   return Boolean(
     drawerState.page
     || paletteState.open
+    || batchJdState.open
     || byId('source-details').open
     || active?.closest?.('.decision-composer-input, .decision-composer-form')
     || document.querySelector('#triage-inspector details[open], .triage-inline-body details[open]')
@@ -410,6 +433,7 @@ function overviewReading() {
       || (selectedStage && selectedStage !== 'all')
       || !byId('role-manager').hidden
       || byId('candidate-query').value.trim()
+      || byId('catalog-query')?.value.trim()
       || byId('candidate-list').contains(active)
       || byId('candidate-search-list').contains(active)
     ))
@@ -1130,15 +1154,16 @@ function renderDecisionRoleGroups(list, items, makeRow = decisionRow) {
 function renderWorkspaceDrawer() {
   if (!drawerState.page) return;
   const state = drawerState, listView = byId('workspace-drawer-list-view'), detail = byId('workspace-drawer-detail');
-  const listing = state.page === 'list', following = state.page === 'following', candidate = state.page === 'candidate';
-  listView.hidden = !listing; detail.hidden = listing || following || candidate;
+  const listing = state.page === 'list', following = state.page === 'following', candidate = state.page === 'candidate', roleJd = state.page === 'role-jd';
+  listView.hidden = !listing; detail.hidden = listing || following || candidate || roleJd;
   byId('following-picker').hidden = !following; byId('drawer-record-host').hidden = !candidate;
-  byId('workspace-drawer-back').hidden = listing || following;
+  if (byId('drawer-role-jd')) byId('drawer-role-jd').hidden = !roleJd;
+  byId('workspace-drawer-back').hidden = listing || following || roleJd;
   text('workspace-drawer-back', { highlight: '返回进展', list: '返回列表' }[state.stack.at(-1)?.page] ?? (candidate ? { search: '返回搜索结果', results: '返回处理名单', activity: '返回近期流水', triage: '返回分拣台', palette: '返回工作台' }[candidateOrigin?.source] ?? '返回人选名单' : '返回进展列表'));
-  text('workspace-drawer-title', following ? '选择关注岗位' : candidate ? '人选资料' : listing ? '近期进展' : '进展详情');
-  text('workspace-drawer-footer', following ? '个人关注与招聘状态分别保存。' : '资料与关注来自当前工作区。');
+  text('workspace-drawer-title', following ? '选择关注岗位' : candidate ? '人选资料' : roleJd ? `岗位 JD · ${state.itemId || ''}` : listing ? '近期进展' : '进展详情');
+  text('workspace-drawer-footer', following ? '个人关注与招聘状态分别保存。' : roleJd ? '对外 JD 文本来自当前工作区 01-jd/ 目录。' : '资料与关注来自当前工作区。');
   if (following) { renderFollowingPicker(); return; }
-  if (candidate) return;
+  if (candidate || roleJd) return;
   if (listing) {
     byId('workspace-drawer-filter').hidden = true;
     const items = overviewState.data?.highlights ?? null, list = byId('workspace-drawer-list');
@@ -1162,6 +1187,7 @@ function closeWorkspaceDrawer(restoreFocus = true) {
   if (drawerState.page === 'list') drawerState.listScroll = byId('workspace-drawer-content').scrollTop;
   if (drawerState.page === 'candidate') closeCandidate();
   drawerState.page = null; drawerState.stack = []; byId('following-picker').hidden = true;
+  if (byId('drawer-role-jd')) { byId('drawer-role-jd').hidden = true; byId('drawer-role-jd').replaceChildren(); }
   for (const id of ['choose-following', 'workspace-choose-following']) byId(id).setAttribute('aria-expanded', 'false');
   if (dialog.open && typeof dialog.close === 'function') dialog.close(); else dialog.removeAttribute('open');
   byId('workspace-drawer-backdrop').hidden = true; document.querySelector('.app').removeAttribute('inert'); document.documentElement.classList.remove('drawer-open');
@@ -1457,6 +1483,7 @@ function renderRoleControls() {
   text('role-note', `${note} · ${view.total === null ? '记录数未知' : `${view.total} 条候选记录`}`);
   renderFollowingPicker();
   renderWorkspaceFollowing();
+  renderRoleCatalog();
   return view;
 }
 
@@ -2562,15 +2589,24 @@ function buildPaletteItems() {
   }
   for (const role of snapshot?.roles ?? []) {
     const statusText = role.status || '状态待确认';
+    const catalogMatch = roleCatalogState.data?.roles?.find(item => item.name === role.name);
     items.push({
       id: `role:${role.name}`, kind: 'role', kindLabel: '岗位', stateText: statusText, badgeState: null,
       priority: 5,
       title: role.name,
-      subtitle: [statusText, role.priority ? `优先级 ${role.priority}` : ''].filter(Boolean).join(' · '),
-      searchText: [role.name, statusText, role.priority].filter(Boolean).join(' '),
+      subtitle: [statusText, role.priority ? `优先级 ${role.priority}` : '', catalogMatch?.city, catalogMatch?.salary].filter(Boolean).join(' · '),
+      searchText: [role.name, role.roleId, statusText, role.priority, catalogMatch?.city, catalogMatch?.salary, ...(catalogMatch?.skills ?? [])].filter(Boolean).join(' '),
       run: () => openWorkspaceRole(role.name)
     });
   }
+  items.push({
+    id: 'action:batch-jd-import', kind: 'role', kindLabel: '快捷操作', stateText: '批量建档', badgeState: null,
+    priority: 5.5,
+    title: '批量导入岗位 JD（Word / PDF / Markdown / TXT）',
+    subtitle: '一次性导入多份岗位 JD 并自动写入 01-jd/ 与 CONTEXT.md',
+    searchText: '批量导入 JD 岗位 docx pdf md txt upload import',
+    run: trigger => openBatchJdModal(trigger)
+  });
   const runs = [...(snapshot?.runs ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
   for (const run of runs) {
     const stateText = RUN_LABELS[run.status] ?? run.status;
@@ -2939,6 +2975,7 @@ function blockWorkspace() {
   const reopen = node('a', 'text-button', '重新打开看板'); reopen.href = '/';
   alerts.replaceChildren(node('p', '', initialWorkspace !== null && !/^[a-f0-9]{64}$/i.test(initialWorkspace) ? '工作区链接格式无效，请重新打开看板。' : '服务已指向其他工作区，请重新打开；当前保留上次记录。'), reopen);
   byId('refresh-board').disabled = true; byId('save-role').disabled = true;
+  if (byId('open-batch-jd-import')) byId('open-batch-jd-import').disabled = true;
   renderCandidateSearch();
   renderWorkspaceFollowing();
   renderWorkspaceTasks(); renderWorkspaceOverview(); renderRunHighlights(selectedRun()); renderLinkedDecisions();
@@ -3033,4 +3070,797 @@ window.addEventListener('pagehide', () => {
   runHighlightsRequest++; runHighlightsAbort?.abort(); if (runHighlightsState.status === 'loading') runHighlightsState.status = 'idle';
   resultsRequest++; if (resultsState.status === 'loading') { resultsState.status = 'idle'; resultsState.requestedVersion = null; }
 });
+// ─── Multi-Role Catalog & Multi-Dimensional Filtering ───
+const CATALOG_PRIORITY_RANK = { 最高: 0, P0: 0, 急岗: 1, P1: 1, 常规: 2, P2: 2, 低: 3, P3: 3, 停: 4 };
+const CATALOG_STATUS_RANK = { 在招: 0, 待梳理: 1, 待核: 2, 暂停: 3, 已下架: 4, 已关闭: 5 };
+const BATCH_ALLOWED_EXTS = ['.docx', '.pdf', '.md', '.txt'];
+const BATCH_MAX_FILES = 50;
+const BATCH_MAX_FILE_BYTES = 10 * 1024 * 1024;
+
+function fallbackCatalogFromSnapshot() {
+  const counts = new Map();
+  for (const candidate of snapshot?.candidates ?? []) {
+    const stat = counts.get(candidate.role) ?? { total: 0, active: 0, interview: 0 };
+    stat.total++;
+    if (candidate.stage !== 'ended' && candidate.stage !== 'joined') stat.active++;
+    if (candidate.stage === 'interview') stat.interview++;
+    counts.set(candidate.role, stat);
+  }
+  const roles = (snapshot?.roles ?? []).map(role => {
+    const stat = counts.get(role.name) ?? { total: 0, active: 0, interview: 0 };
+    return {
+      roleId: role.roleId ?? null,
+      name: role.name,
+      priority: role.priority ?? null,
+      status: role.status ?? null,
+      configured: Boolean(role.configured),
+      jdPath: null,
+      jdExists: false,
+      internalPath: null,
+      internalExists: false,
+      lastChange: null,
+      city: '',
+      salary: '',
+      salaryMinK: null,
+      salaryMaxK: null,
+      experience: '',
+      education: '',
+      skills: [],
+      summary: role.configured ? '' : '仅见于台账，尚未配置岗位',
+      responsibilities: [],
+      requirements: [],
+      jdSnippet: '',
+      candidateCount: stat.total,
+      activeCandidateCount: stat.active,
+      interviewCount: stat.interview
+    };
+  });
+  return { roles, facets: null };
+}
+
+function activeCatalogRoles() {
+  if (roleCatalogState.data?.roles) return roleCatalogState.data.roles;
+  return fallbackCatalogFromSnapshot().roles;
+}
+
+function filterCatalogItems(items, filters) {
+  const terms = String(filters.query ?? '').trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const status = filters.status || 'all';
+  const priority = filters.priority || 'all';
+  const city = (filters.city || 'all').toLocaleLowerCase();
+  const skill = (filters.skill || '').toLocaleLowerCase();
+  const salaryMinK = filters.salaryMinK ? Number(filters.salaryMinK) : null;
+  const sort = filters.sort || 'default';
+
+  const matched = items.filter(item => {
+    if (status !== 'all') {
+      if (status === '未配置') { if (item.configured && item.status) return false; }
+      else if (item.status !== status) return false;
+    }
+    if (priority !== 'all' && item.priority !== priority) return false;
+    if (city !== 'all' && !(item.city || '').toLocaleLowerCase().includes(city)) return false;
+    if (skill) {
+      const skills = (item.skills ?? []).map(s => s.toLocaleLowerCase());
+      if (!skills.some(s => s === skill || s.includes(skill))) return false;
+    }
+    if (salaryMinK !== null && Number.isFinite(salaryMinK)) {
+      const ceiling = item.salaryMaxK ?? item.salaryMinK;
+      if (ceiling === null || ceiling < salaryMinK) return false;
+    }
+    if (terms.length) {
+      const hay = [
+        item.name, item.roleId, item.status, item.priority, item.city, item.salary,
+        item.experience, item.education, ...(item.skills ?? []), item.summary,
+        ...(item.responsibilities ?? []), ...(item.requirements ?? []), item.jdSnippet
+      ].filter(Boolean).join(' ').toLocaleLowerCase();
+      if (!terms.every(term => hay.includes(term))) return false;
+    }
+    return true;
+  });
+
+  return [...matched].sort((a, b) => {
+    if (sort === 'candidates_desc') return (b.candidateCount ?? 0) - (a.candidateCount ?? 0) || a.name.localeCompare(b.name, 'zh-CN');
+    if (sort === 'salary_desc') return (b.salaryMaxK ?? b.salaryMinK ?? -1) - (a.salaryMaxK ?? a.salaryMinK ?? -1) || a.name.localeCompare(b.name, 'zh-CN');
+    if (sort === 'salary_asc') return (a.salaryMinK ?? a.salaryMaxK ?? Number.MAX_SAFE_INTEGER) - (b.salaryMinK ?? b.salaryMaxK ?? Number.MAX_SAFE_INTEGER) || a.name.localeCompare(b.name, 'zh-CN');
+    if (sort === 'recent') return String(b.lastChange ?? '').localeCompare(String(a.lastChange ?? '')) || a.name.localeCompare(b.name, 'zh-CN');
+    if (sort === 'name_asc') return a.name.localeCompare(b.name, 'zh-CN');
+    const st = (CATALOG_STATUS_RANK[a.status] ?? 9) - (CATALOG_STATUS_RANK[b.status] ?? 9);
+    if (st !== 0) return st;
+    const pr = (CATALOG_PRIORITY_RANK[a.priority] ?? 9) - (CATALOG_PRIORITY_RANK[b.priority] ?? 9);
+    if (pr !== 0) return pr;
+    return (b.candidateCount ?? 0) - (a.candidateCount ?? 0) || a.name.localeCompare(b.name, 'zh-CN');
+  });
+}
+
+function hasActiveCatalogFilters() {
+  const f = roleCatalogState.filters;
+  return Boolean(f.query.trim() || f.status !== 'all' || f.priority !== 'all' || f.city !== 'all' || f.salaryMinK || f.skill || f.sort !== 'default');
+}
+
+function selectRoleFromCatalog(role) {
+  if (candidateOrigin?.source === 'stage') closeCandidate();
+  const inActive = role.status === '在招';
+  const inFollowing = rolePreferences.following.includes(role.name);
+  if (rolePreferences.scope === 'active' && !inActive) rolePreferences.scope = 'all';
+  else if (rolePreferences.scope === 'following' && !inFollowing) rolePreferences.scope = 'all';
+  rolePreferences.role = role.name;
+  roleRangeMessage = '';
+  persistRolePreferences();
+  if (snapshot) {
+    const view = renderRoleControls();
+    renderStages(true, view);
+  }
+  byId('candidate-stages').open = true;
+  focusWorkbenchTarget(byId('candidate-stages'), 'nearest');
+}
+
+async function openRoleJdDrawer(role, trigger) {
+  if (!role || workspaceBlocked) return;
+  const pending = ++roleJdRequest;
+  drawerState.stack = [];
+  drawerState.page = 'role-jd';
+  drawerState.itemId = role.name;
+  showWorkspaceDrawer(trigger);
+  renderWorkspaceDrawer();
+  const host = byId('drawer-role-jd');
+  host.replaceChildren(node('p', 'muted', '正在读取岗位 JD 详情…'));
+  byId('workspace-drawer-content').scrollTop = 0;
+  byId('workspace-drawer-title').focus({ preventScroll: true });
+  try {
+    const detail = await jsonRequest('/api/roles/jd?' + new URLSearchParams({ role: role.roleId || role.name }));
+    if (pending !== roleJdRequest || drawerState.page !== 'role-jd') return;
+    renderRoleJdDetail(host, detail, role);
+  } catch (error) {
+    if (pending !== roleJdRequest || drawerState.page !== 'role-jd') return;
+    renderRoleJdDetail(host, null, role, error.message);
+  }
+}
+
+function renderRoleJdDetail(host, detail, fallbackRole, errorMessage = '') {
+  host.replaceChildren();
+  const role = detail?.role ?? fallbackRole;
+  const fields = detail?.fields ?? fallbackRole;
+  if (errorMessage) {
+    host.append(node('p', 'record-error', `无法读取 JD 正文：${errorMessage}`));
+  }
+  const meta = node('dl', 'drawer-jd-meta');
+  const rows = [
+    ['岗位名称', role.name],
+    ['role_id', role.roleId || '—'],
+    ['状态 / 优先级', [role.status || '未知', role.priority || '未设'].join(' · ')],
+    ['工作地点', fields?.city || '待补充'],
+    ['薪资范围', fields?.salary || '待补充'],
+    ['年限 / 学历', [fields?.experience || '不限', fields?.education || '不限'].join(' · ')],
+    ['对外 JD 路径', role.jdPath || '未关联'],
+    ['对内档案路径', role.internalPath || '未配置（待 /recruit-grill 梳理）']
+  ];
+  for (const [label, value] of rows) {
+    const cell = node('div');
+    cell.append(node('dt', '', label), node('dd', '', value));
+    meta.append(cell);
+  }
+  host.append(meta);
+
+  if (fields?.skills?.length) {
+    const section = node('div', 'drawer-jd-section');
+    section.append(node('h4', '', '技能标签'));
+    const tags = node('div', 'role-catalog-tags');
+    for (const s of fields.skills) tags.append(node('span', 'role-tag', s));
+    section.append(tags);
+    host.append(section);
+  }
+
+  if (fields?.responsibilities?.length) {
+    const section = node('div', 'drawer-jd-section');
+    section.append(node('h4', '', '岗位职责'));
+    const list = node('ul');
+    for (const item of fields.responsibilities) list.append(node('li', '', item));
+    section.append(list);
+    host.append(section);
+  }
+
+  if (fields?.requirements?.length) {
+    const section = node('div', 'drawer-jd-section');
+    section.append(node('h4', '', '任职要求'));
+    const list = node('ul');
+    for (const item of fields.requirements) list.append(node('li', '', item));
+    section.append(list);
+    host.append(section);
+  }
+
+  if (detail?.jdText) {
+    const rawDisclosure = node('details', 'result-history');
+    rawDisclosure.open = !fields?.responsibilities?.length && !fields?.requirements?.length;
+    rawDisclosure.append(node('summary', 'result-history-summary', '查看对外 JD 原文'));
+    rawDisclosure.append(node('pre', 'drawer-jd-raw', detail.jdText));
+    host.append(rawDisclosure);
+  } else if (!errorMessage) {
+    host.append(node('p', 'muted', '该岗位暂未关联本地 JD 文件，可通过「批量导入 JD」或 /recruit-grill 建档。'));
+  }
+
+  const actions = node('div', 'control-actions');
+  const focusBtn = node('button', 'primary-button', '筛选该岗位候选人');
+  focusBtn.type = 'button';
+  focusBtn.addEventListener('click', () => { closeWorkspaceDrawer(false); selectRoleFromCatalog(fallbackRole); });
+  actions.append(focusBtn);
+  host.append(actions);
+}
+
+function renderRoleCatalog() {
+  const panel = byId('role-catalog-panel');
+  if (!panel || !snapshot) return;
+  const allRoles = activeCatalogRoles();
+  const f = roleCatalogState.filters;
+
+  const statusCounts = new Map();
+  const priorityCounts = new Map();
+  const cityCounts = new Map();
+  const skillCounts = new Map();
+  for (const r of allRoles) {
+    const st = r.status || '未配置';
+    statusCounts.set(st, (statusCounts.get(st) ?? 0) + 1);
+    if (r.priority) priorityCounts.set(r.priority, (priorityCounts.get(r.priority) ?? 0) + 1);
+    for (const c of (r.city || '').split('/').map(s => s.trim()).filter(Boolean)) {
+      cityCounts.set(c, (cityCounts.get(c) ?? 0) + 1);
+    }
+    for (const sk of r.skills ?? []) {
+      skillCounts.set(sk, (skillCounts.get(sk) ?? 0) + 1);
+    }
+  }
+
+  options(
+    byId('catalog-status'),
+    [['all', `全部状态 (${allRoles.length})`], ...[...statusCounts.entries()].map(([v, c]) => [v, `${v} (${c})`])],
+    statusCounts.has(f.status) || f.status === 'all' ? f.status : 'all'
+  );
+  options(
+    byId('catalog-priority'),
+    [['all', '全部优先级'], ...[...priorityCounts.entries()].map(([v, c]) => [v, `${v} (${c})`])],
+    priorityCounts.has(f.priority) || f.priority === 'all' ? f.priority : 'all'
+  );
+  options(
+    byId('catalog-city'),
+    [['all', '全部城市'], ...[...cityCounts.entries()].sort((a, b) => b[1] - a[1]).map(([v, c]) => [v, `${v} (${c})`])],
+    cityCounts.has(f.city) || f.city === 'all' ? f.city : 'all'
+  );
+
+  const skillBox = byId('catalog-skills');
+  const topSkills = [...skillCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 14);
+  skillBox.hidden = !topSkills.length;
+  const skillSig = JSON.stringify([topSkills, f.skill]);
+  if (skillBox.dataset.sig !== skillSig) {
+    skillBox.dataset.sig = skillSig;
+    skillBox.replaceChildren(...topSkills.map(([label, count]) => {
+      const chip = node('button', 'catalog-skill-chip', `${label} · ${count}`);
+      chip.type = 'button';
+      chip.dataset.skill = label;
+      chip.setAttribute('aria-pressed', String(f.skill === label));
+      chip.addEventListener('click', () => {
+        roleCatalogState.filters.skill = roleCatalogState.filters.skill === label ? '' : label;
+        roleCatalogState.limit = 24;
+        renderRoleCatalog();
+      });
+      return chip;
+    }));
+  }
+
+  const matched = filterCatalogItems(allRoles, f);
+  text('catalog-count', `${matched.length} / ${allRoles.length}`);
+  byId('catalog-reset').hidden = !hasActiveCatalogFilters();
+
+  const list = byId('role-catalog-list');
+  const visibleItems = matched.slice(0, roleCatalogState.limit);
+  if (!visibleItems.length) {
+    list.replaceChildren(node('li', 'role-catalog-empty', allRoles.length ? '没有匹配当前筛选条件的岗位，可尝试清空关键词或切换筛选维度。' : '当前工作区还没有配置岗位，点击右上角「批量导入 JD」一键建档。'));
+  } else {
+    list.replaceChildren(...visibleItems.map(role => {
+      const card = node('li', 'role-catalog-card');
+      card.dataset.roleName = role.name;
+      card.dataset.selected = String(rolePreferences.role === role.name);
+
+      const top = node('div', 'role-catalog-card-top');
+      const titleWrap = node('div');
+      titleWrap.append(node('span', 'role-catalog-card-title', role.name));
+      if (role.roleId) titleWrap.append(node('span', 'role-catalog-card-id', role.roleId));
+      const badges = node('div', 'role-catalog-badges');
+      const statusBadge = node('span', 'role-badge', role.status || '未配置');
+      statusBadge.dataset.tone = role.status === '在招' ? 'active' : role.status === '待梳理' || role.status === '待核' ? 'warn' : 'muted';
+      badges.append(statusBadge);
+      if (role.priority) {
+        const prioBadge = node('span', 'role-badge', role.priority);
+        if (role.priority === '最高' || role.priority === '急岗') prioBadge.dataset.tone = 'urgent';
+        badges.append(prioBadge);
+      }
+      top.append(titleWrap, badges);
+      card.append(top);
+
+      const metaParts = [role.city, role.salary, role.experience, role.education].filter(Boolean);
+      if (metaParts.length) {
+        const meta = node('div', 'role-catalog-meta');
+        for (const part of metaParts) meta.append(node('span', '', part));
+        card.append(meta);
+      }
+      if (role.summary) card.append(node('p', 'role-catalog-summary', role.summary));
+      if (role.skills?.length) {
+        const tags = node('div', 'role-catalog-tags');
+        for (const sk of role.skills.slice(0, 5)) tags.append(node('span', 'role-tag', sk));
+        if (role.skills.length > 5) tags.append(node('span', 'role-tag', `+${role.skills.length - 5}`));
+        card.append(tags);
+      }
+
+      const footer = node('div', 'role-catalog-footer');
+      const candText = role.candidateCount
+        ? `候选人 ${role.candidateCount} 人${role.interviewCount ? ` · 面试 ${role.interviewCount}` : ''}`
+        : '暂无候选人';
+      footer.append(node('span', 'role-catalog-candidates', candText));
+
+      const actions = node('div', 'role-catalog-card-actions');
+      const pickBtn = node('button', 'text-button', rolePreferences.role === role.name ? '已选定' : '看人选');
+      pickBtn.type = 'button';
+      pickBtn.dataset.catalogPick = role.name;
+      pickBtn.addEventListener('click', () => selectRoleFromCatalog(role));
+      actions.append(pickBtn);
+
+      if (role.configured) {
+        const jdBtn = node('button', 'text-button', role.jdExists ? '看 JD' : '岗位详情');
+        jdBtn.type = 'button';
+        jdBtn.dataset.catalogJd = role.name;
+        jdBtn.setAttribute('aria-haspopup', 'dialog');
+        jdBtn.setAttribute('aria-controls', 'workspace-drawer');
+        jdBtn.addEventListener('click', () => void openRoleJdDrawer(role, jdBtn));
+        actions.append(jdBtn);
+      }
+
+      const following = rolePreferences.following.includes(role.name);
+      const followBtn = node('button', 'text-button', following ? '已关注' : '关注');
+      followBtn.type = 'button';
+      followBtn.setAttribute('aria-pressed', String(following));
+      followBtn.addEventListener('click', () => {
+        rolePreferences.following = following
+          ? rolePreferences.following.filter(v => v !== role.name)
+          : [...rolePreferences.following, role.name];
+        persistRolePreferences();
+        renderRoleControls();
+      });
+      actions.append(followBtn);
+
+      footer.append(actions);
+      card.append(footer);
+      return card;
+    }));
+  }
+
+  const moreBtn = byId('catalog-show-more');
+  const remaining = matched.length - visibleItems.length;
+  moreBtn.hidden = remaining <= 0;
+  if (remaining > 0) text(moreBtn, `显示更多岗位（还有 ${remaining} 个）`);
+}
+
+async function loadRoleCatalog(force = false) {
+  if (workspaceBlocked) return;
+  if (roleCatalogState.status === 'loading' && !force) return;
+  const pending = ++roleCatalogState.request;
+  roleCatalogState.status = 'loading';
+  try {
+    const data = await jsonRequest('/api/roles/catalog');
+    if (pending !== roleCatalogState.request) return;
+    roleCatalogState.data = data;
+    roleCatalogState.status = 'ok';
+    paletteIndexCache.snapshot = null;
+    if (byId('catalog-status-note')) { text('catalog-status-note', ''); byId('catalog-status-note').hidden = true; }
+    renderRoleCatalog();
+  } catch {
+    if (pending !== roleCatalogState.request) return;
+    roleCatalogState.status = 'fallback';
+    renderRoleCatalog();
+  }
+}
+
+byId('catalog-query')?.addEventListener('input', event => {
+  roleCatalogState.filters.query = event.target.value;
+  roleCatalogState.limit = 24;
+  renderRoleCatalog();
+});
+byId('catalog-status')?.addEventListener('change', event => {
+  roleCatalogState.filters.status = event.target.value;
+  roleCatalogState.limit = 24;
+  renderRoleCatalog();
+});
+byId('catalog-priority')?.addEventListener('change', event => {
+  roleCatalogState.filters.priority = event.target.value;
+  roleCatalogState.limit = 24;
+  renderRoleCatalog();
+});
+byId('catalog-city')?.addEventListener('change', event => {
+  roleCatalogState.filters.city = event.target.value;
+  roleCatalogState.limit = 24;
+  renderRoleCatalog();
+});
+byId('catalog-salary')?.addEventListener('change', event => {
+  roleCatalogState.filters.salaryMinK = event.target.value;
+  roleCatalogState.limit = 24;
+  renderRoleCatalog();
+});
+byId('catalog-sort')?.addEventListener('change', event => {
+  roleCatalogState.filters.sort = event.target.value;
+  roleCatalogState.limit = 24;
+  renderRoleCatalog();
+});
+byId('catalog-reset')?.addEventListener('click', () => {
+  roleCatalogState.filters = { query: '', status: 'all', priority: 'all', city: 'all', salaryMinK: '', skill: '', sort: 'default' };
+  roleCatalogState.limit = 24;
+  if (byId('catalog-query')) byId('catalog-query').value = '';
+  if (byId('catalog-salary')) byId('catalog-salary').value = '';
+  if (byId('catalog-sort')) byId('catalog-sort').value = 'default';
+  renderRoleCatalog();
+});
+byId('catalog-refresh')?.addEventListener('click', () => { void loadRoleCatalog(true); });
+byId('catalog-show-more')?.addEventListener('click', () => {
+  roleCatalogState.limit += 24;
+  renderRoleCatalog();
+});
+
+// ─── Batch JD Import Modal ───
+function setBatchJdStatus(message = '', tone = 'info') {
+  const el = byId('batch-jd-status');
+  if (!el) return;
+  text(el, message);
+  el.dataset.tone = tone;
+  el.hidden = !message;
+}
+
+function uint8ToBase64(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return window.btoa(binary);
+}
+
+function readBrowserFileAsBase64(file) {
+  if (typeof file.arrayBuffer === 'function') {
+    return file.arrayBuffer().then(buf => uint8ToBase64(new Uint8Array(buf)));
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new window.FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(uint8ToBase64(new Uint8Array(reader.result)));
+      } else {
+        const str = String(reader.result ?? '');
+        const comma = str.indexOf(',');
+        resolve(comma >= 0 ? str.slice(comma + 1) : str);
+      }
+    };
+    reader.onerror = () => reject(new Error(`无法读取文件：${file.name}`));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function renderBatchJdView() {
+  byId('batch-jd-upload-area').hidden = batchJdState.step !== 'upload';
+  byId('batch-jd-preview-area').hidden = batchJdState.step !== 'preview';
+  byId('batch-jd-report-area').hidden = batchJdState.step !== 'report';
+
+  if (batchJdState.step === 'upload') {
+    const list = byId('batch-jd-selected-files');
+    list.hidden = !batchJdState.files.length;
+    byId('batch-jd-clear-files').hidden = !batchJdState.files.length;
+    byId('batch-jd-parse-btn').disabled = batchJdState.busy || !batchJdState.files.length;
+    list.replaceChildren(...batchJdState.files.map((file, idx) => {
+      const li = node('li', 'batch-jd-selected-file');
+      const sizeKb = Math.max(1, Math.round((file.size ?? 0) / 1024));
+      li.append(node('span', '', `${file.name}（${sizeKb} KB）`));
+      const remove = node('button', 'text-button', '移除');
+      remove.type = 'button';
+      remove.addEventListener('click', () => {
+        batchJdState.files.splice(idx, 1);
+        renderBatchJdView();
+      });
+      li.append(remove);
+      return li;
+    }));
+    return;
+  }
+
+  if (batchJdState.step === 'preview' && batchJdState.preview) {
+    const items = batchJdState.preview.items;
+    const selectedCount = items.filter(item => item.selected && item.parseStatus !== 'error').length;
+    const errCount = items.filter(item => item.parseStatus === 'error').length;
+    const conflictCount = items.filter(item => item.conflict).length;
+    text(
+      'batch-jd-preview-summary',
+      `共解析 ${items.length} 份文件 · 已勾选 ${selectedCount} 份待导入${conflictCount ? ` · 冲突 ${conflictCount} 份` : ''}${errCount ? ` · 异常跳过 ${errCount} 份` : ''}`
+    );
+    const commitBtn = byId('batch-jd-commit-btn');
+    commitBtn.disabled = batchJdState.busy || selectedCount === 0;
+    text(commitBtn, batchJdState.busy ? '正在建档写入…' : `确认导入选中岗位（${selectedCount}）`);
+
+    const list = byId('batch-jd-preview-list');
+    list.replaceChildren(...items.map(item => {
+      const li = node('li', 'batch-jd-preview-item');
+      li.dataset.status = item.parseStatus;
+
+      const head = node('div', 'batch-jd-preview-item-head');
+      const checkLabel = node('label', 'batch-jd-preview-check');
+      const cb = node('input');
+      cb.type = 'checkbox';
+      cb.checked = Boolean(item.selected) && item.parseStatus !== 'error';
+      cb.disabled = item.parseStatus === 'error' || batchJdState.busy;
+      cb.addEventListener('change', () => {
+        item.selected = cb.checked;
+        renderBatchJdView();
+      });
+      checkLabel.append(cb, node('span', '', item.fileName));
+      head.append(checkLabel);
+
+      const badges = node('div', 'role-catalog-badges');
+      badges.append(node('span', 'role-badge', (item.format || 'file').toUpperCase()));
+      const actionMap = { create: '新建', overwrite: '覆盖更新', rename: '重命名新建', skip: '跳过', error: '解析失败' };
+      const actBadge = node('span', 'role-badge', actionMap[item.plannedAction] ?? item.plannedAction);
+      actBadge.dataset.tone = item.parseStatus === 'error' ? 'urgent' : item.plannedAction === 'create' ? 'active' : 'warn';
+      badges.append(actBadge);
+      head.append(badges);
+      li.append(head);
+
+      const alerts = node('div', 'batch-jd-item-alerts');
+      if (item.parseStatus === 'error') {
+        const errEl = node('p', 'batch-jd-item-alert', `错误：${item.error}`);
+        errEl.dataset.tone = 'error';
+        alerts.append(errEl);
+      }
+      if (item.conflict) {
+        alerts.append(node('p', 'batch-jd-item-alert', `冲突提示：${item.conflict.message}`));
+      }
+      for (const warn of item.warnings ?? []) {
+        alerts.append(node('p', 'batch-jd-item-alert', `提示：${warn}`));
+      }
+      if (alerts.children.length) li.append(alerts);
+
+      if (item.fields && item.parseStatus !== 'error') {
+        const grid = node('div', 'batch-jd-preview-grid');
+        const makeInput = (labelText, key, value, placeholder = '') => {
+          const wrap = node('label');
+          wrap.append(node('span', '', labelText));
+          const input = node('input');
+          input.type = 'text';
+          input.value = value ?? '';
+          input.placeholder = placeholder;
+          input.addEventListener('input', () => {
+            if (key === 'skills') {
+              item.fields.skills = input.value.split(/[、,，;；/｜|\s]+/).map(s => s.trim()).filter(Boolean);
+            } else {
+              item.fields[key] = input.value;
+            }
+          });
+          wrap.append(input);
+          return wrap;
+        };
+        const makeSelect = (labelText, key, choices, current) => {
+          const wrap = node('label');
+          wrap.append(node('span', '', labelText));
+          const sel = node('select');
+          options(sel, choices.map(v => [v, v]), current);
+          sel.addEventListener('change', () => { item.fields[key] = sel.value; });
+          wrap.append(sel);
+          return wrap;
+        };
+
+        grid.append(
+          makeInput('岗位名称', 'title', item.fields.title, '必填'),
+          makeSelect('岗位状态', 'status', batchJdState.preview.allowedStatuses ?? ['待梳理', '在招', '暂停', '待核', '已下架', '已关闭'], item.fields.status),
+          makeSelect('优先级', 'priority', batchJdState.preview.priorities ?? ['最高', '急岗', '常规', '低', '停'], item.fields.priority),
+          makeInput('工作地点', 'city', item.fields.city, '如：北京 / 深圳'),
+          makeInput('薪资范围', 'salary', item.fields.salary, '如：25-40K·15薪'),
+          makeInput('年限 / 学历', 'experience', item.fields.experience, '如：3-5年'),
+          makeInput('学历要求', 'education', item.fields.education, '如：本科及以上'),
+          makeInput('技能标签（逗号分隔）', 'skills', (item.fields.skills ?? []).join('、'), '如：Python、LLM')
+        );
+
+        if (item.conflict) {
+          const strategyWrap = node('label');
+          strategyWrap.append(node('span', '', '冲突处理'));
+          const sel = node('select');
+          options(sel, [['skip', '跳过保留原岗位'], ['overwrite', '覆盖更新原岗位'], ['rename', '自动重命名新建']], item.conflictAction ?? batchJdState.preview.conflictStrategy);
+          sel.addEventListener('change', () => {
+            item.conflictAction = sel.value;
+            item.plannedAction = sel.value === 'skip' ? 'skip' : sel.value;
+            item.selected = sel.value !== 'skip';
+            renderBatchJdView();
+          });
+          strategyWrap.append(sel);
+          grid.append(strategyWrap);
+        }
+        li.append(grid);
+      }
+
+      return li;
+    }));
+    return;
+  }
+
+  if (batchJdState.step === 'report' && batchJdState.report) {
+    const { summary, results, message } = batchJdState.report;
+    text('batch-jd-report-summary', message || `共处理 ${summary.total} 份：新建 ${summary.created}、更新 ${summary.updated}、重命名 ${summary.renamed}、跳过 ${summary.skipped}、失败 ${summary.failed}`);
+    const list = byId('batch-jd-report-list');
+    list.replaceChildren(...results.map(row => {
+      const li = node('li', 'batch-jd-report-row');
+      const left = node('div');
+      left.append(node('strong', '', `${row.title || row.fileName}`), node('p', 'muted', `${row.fileName}${row.jdPath ? ` → ${row.jdPath}` : ''} · ${row.message}`));
+      const badge = node('span', 'role-badge', { created: '已新建', updated: '已覆盖', renamed: '已重命名', skipped: '已跳过', failed: '失败' }[row.action] ?? row.action);
+      badge.dataset.tone = row.action === 'failed' ? 'urgent' : row.action === 'skipped' ? 'warn' : 'active';
+      li.append(left, badge);
+      return li;
+    }));
+  }
+}
+
+function addBatchJdFiles(fileList) {
+  const rejected = [];
+  for (const file of Array.from(fileList ?? [])) {
+    const ext = file.name.includes('.') ? `.${file.name.split('.').pop().toLowerCase()}` : '';
+    if (!BATCH_ALLOWED_EXTS.includes(ext)) {
+      rejected.push(`${file.name}（格式不支持）`);
+      continue;
+    }
+    if (file.size > BATCH_MAX_FILE_BYTES) {
+      rejected.push(`${file.name}（超过 10MB 上限）`);
+      continue;
+    }
+    if (batchJdState.files.length >= BATCH_MAX_FILES) {
+      rejected.push(`超出单批 ${BATCH_MAX_FILES} 份上限`);
+      break;
+    }
+    if (!batchJdState.files.some(existing => existing.name === file.name && existing.size === file.size)) {
+      batchJdState.files.push(file);
+    }
+  }
+  setBatchJdStatus(rejected.length ? `部分文件未添加：${rejected.join('；')}` : '', rejected.length ? 'error' : 'info');
+  renderBatchJdView();
+}
+
+function openBatchJdModal(trigger = document.activeElement) {
+  if (workspaceBlocked) return;
+  const dialog = byId('batch-jd-modal');
+  if (!dialog) return;
+  batchJdState.open = true;
+  batchJdState.returnFocus = trigger;
+  batchJdState.step = 'upload';
+  batchJdState.preview = null;
+  batchJdState.report = null;
+  setBatchJdStatus('');
+  renderBatchJdView();
+  if (typeof dialog.showModal === 'function') { if (!dialog.open) dialog.showModal(); }
+  else { dialog.setAttribute('open', ''); byId('batch-jd-backdrop').hidden = false; }
+  batchJdState.layerCleanup?.();
+  batchJdState.layerCleanup = bindLayer(dialog, {
+    onDismiss: (reason, event) => { if (reason === 'escape-key') { event?.preventDefault?.(); closeBatchJdModal(); } }
+  });
+  byId('batch-jd-title').focus({ preventScroll: true });
+}
+
+function closeBatchJdModal(restoreFocus = true) {
+  if (!batchJdState.open) return;
+  const dialog = byId('batch-jd-modal');
+  batchJdState.open = false;
+  batchJdState.layerCleanup?.();
+  batchJdState.layerCleanup = null;
+  if (dialog.open && typeof dialog.close === 'function') dialog.close();
+  else dialog.removeAttribute('open');
+  byId('batch-jd-backdrop').hidden = true;
+  if (restoreFocus) {
+    const target = batchJdState.returnFocus;
+    (target?.isConnected && visibleWorkbenchTarget(target) ? target : byId('open-batch-jd-import'))?.focus({ preventScroll: true });
+  }
+}
+
+async function runBatchJdPreview() {
+  if (batchJdState.busy || !batchJdState.files.length) return;
+  batchJdState.busy = true;
+  setBatchJdStatus('正在解析所选 JD 文件并检测冲突…', 'info');
+  renderBatchJdView();
+  try {
+    const token = await ensureCsrfToken();
+    const encoded = [];
+    for (const file of batchJdState.files) {
+      encoded.push({ name: file.name, contentBase64: await readBrowserFileAsBase64(file) });
+    }
+    const preview = await jsonRequest('/api/roles/batch-import/preview', {
+      method: 'POST',
+      signal: AbortSignal.timeout(30000),
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+      body: JSON.stringify({
+        files: encoded,
+        conflictStrategy: byId('batch-jd-conflict-strategy').value,
+        defaultStatus: byId('batch-jd-default-status').value,
+        defaultPriority: byId('batch-jd-default-priority').value
+      })
+    });
+    batchJdState.preview = preview;
+    batchJdState.step = 'preview';
+    setBatchJdStatus('');
+  } catch (error) {
+    setBatchJdStatus(error.message || '解析预览失败，请重试', 'error');
+  } finally {
+    batchJdState.busy = false;
+    renderBatchJdView();
+  }
+}
+
+async function runBatchJdCommit() {
+  if (batchJdState.busy || !batchJdState.preview) return;
+  batchJdState.busy = true;
+  setBatchJdStatus('正在写入 01-jd/ 与 CONTEXT.md…', 'info');
+  renderBatchJdView();
+  try {
+    const token = await ensureCsrfToken();
+    const report = await jsonRequest('/api/roles/batch-import/commit', {
+      method: 'POST',
+      signal: AbortSignal.timeout(30000),
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+      body: JSON.stringify({
+        items: batchJdState.preview.items,
+        conflictStrategy: byId('batch-jd-conflict-strategy').value,
+        reason: '看板批量导入 JD 建档'
+      })
+    });
+    batchJdState.report = report;
+    batchJdState.step = 'report';
+    batchJdState.files = [];
+    setBatchJdStatus(report.message, report.ok ? 'success' : 'error');
+    await Promise.all([
+      snapshotController.refresh({ invalidate: true }),
+      loadRoleCatalog(true)
+    ]);
+  } catch (error) {
+    setBatchJdStatus(error.message || '批量导入提交失败，请重试', 'error');
+  } finally {
+    batchJdState.busy = false;
+    renderBatchJdView();
+  }
+}
+
+byId('open-batch-jd-import')?.addEventListener('click', event => openBatchJdModal(event.currentTarget));
+byId('batch-jd-close')?.addEventListener('click', () => closeBatchJdModal());
+byId('batch-jd-backdrop')?.addEventListener('click', () => closeBatchJdModal());
+byId('batch-jd-modal')?.addEventListener('cancel', event => { event.preventDefault(); closeBatchJdModal(); });
+byId('batch-jd-pick-files')?.addEventListener('click', event => { event.stopPropagation(); byId('batch-jd-file-input')?.click(); });
+byId('batch-jd-dropzone')?.addEventListener('click', () => byId('batch-jd-file-input')?.click());
+byId('batch-jd-dropzone')?.addEventListener('keydown', event => {
+  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); byId('batch-jd-file-input')?.click(); }
+});
+byId('batch-jd-dropzone')?.addEventListener('dragover', event => { event.preventDefault(); byId('batch-jd-dropzone').classList.add('is-dragover'); });
+byId('batch-jd-dropzone')?.addEventListener('dragleave', () => byId('batch-jd-dropzone').classList.remove('is-dragover'));
+byId('batch-jd-dropzone')?.addEventListener('drop', event => {
+  event.preventDefault();
+  byId('batch-jd-dropzone').classList.remove('is-dragover');
+  if (event.dataTransfer?.files?.length) addBatchJdFiles(event.dataTransfer.files);
+});
+byId('batch-jd-file-input')?.addEventListener('change', event => {
+  if (event.target.files?.length) addBatchJdFiles(event.target.files);
+  event.target.value = '';
+});
+byId('batch-jd-clear-files')?.addEventListener('click', () => { batchJdState.files = []; setBatchJdStatus(''); renderBatchJdView(); });
+byId('batch-jd-parse-btn')?.addEventListener('click', () => { void runBatchJdPreview(); });
+byId('batch-jd-back-btn')?.addEventListener('click', () => { batchJdState.step = 'upload'; setBatchJdStatus(''); renderBatchJdView(); });
+byId('batch-jd-select-all')?.addEventListener('click', () => {
+  for (const item of batchJdState.preview?.items ?? []) if (item.parseStatus !== 'error') item.selected = true;
+  renderBatchJdView();
+});
+byId('batch-jd-deselect-all')?.addEventListener('click', () => {
+  for (const item of batchJdState.preview?.items ?? []) item.selected = false;
+  renderBatchJdView();
+});
+byId('batch-jd-commit-btn')?.addEventListener('click', () => { void runBatchJdCommit(); });
+byId('batch-jd-again-btn')?.addEventListener('click', () => {
+  batchJdState.step = 'upload'; batchJdState.files = []; batchJdState.preview = null; batchJdState.report = null;
+  setBatchJdStatus(''); renderBatchJdView();
+});
+byId('batch-jd-done-btn')?.addEventListener('click', () => {
+  closeBatchJdModal(false);
+  if (activeView !== 'roles') navigateWorkspace('roles');
+  else { rolePreferences.scope = 'all'; persistRolePreferences(); renderRoleControls(); renderStages(true); }
+});
+
 if (workspaceBlocked) blockWorkspace(); else resumeReading();

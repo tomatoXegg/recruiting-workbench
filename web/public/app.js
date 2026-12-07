@@ -17,6 +17,13 @@ const state = {
   platformPollTimer: null,
   activePage: 'step1-inbox',
   roles: [],
+  filteredRoles: [],
+  roleFacets: { cities: [], tags: [], statuses: { open: 0, paused: 0 }, priorities: { urgent: 0, normal: 0, low: 0 } },
+  rolesFilter: { q: '', status: '', priority: '', city: '', salaryBand: '', tag: '', sort: '' },
+  rolesFilterTimer: null,
+  sourcingRoleFilter: { q: '', status: '', city: '', priority: '', salaryBand: '' },
+  batchJd: { items: [], loading: false, committing: false, conflictPolicy: 'skip' },
+  jdReaderExpanded: false,
   activeRoleId: '',
   // Step 1
   latestInboxRun: null,
@@ -122,6 +129,12 @@ function renderNavBadges() {
     b4.textContent = need;
     b4.className = `nav-badge ${need > 0 ? 'active-cnt' : ''}`;
   }
+  const bRoles = $('nav-badge-roles');
+  if (bRoles) {
+    const total = state.roles.length;
+    bRoles.textContent = total;
+    bRoles.className = `nav-badge ${total > 0 ? 'active-cnt' : ''}`;
+  }
 }
 
 async function refreshNavCounts() {
@@ -147,6 +160,7 @@ function switchPage(pageName) {
   if (pageName === 'step3-outbound') void loadOutboundCandidates();
   if (pageName === 'step4-collect') void loadCollectData();
   if (pageName === 'step5-board') void loadBoardPage();
+  if (pageName === 'roles') void queryRolesCatalog();
 }
 
 /* ==================== Platform Status & Polling ==================== */
@@ -301,8 +315,10 @@ function renderRoleSelectors() {
     if (!state.roles.some(r => r.id === state.activeRoleId)) {
       state.activeRoleId = state.roles[0].id;
     }
+    populateRoleFacetSelects();
     renderSourcingRoleStrip();
   }
+  renderNavBadges();
 }
 
 /* ==================== STEP 1: 收件日清 ==================== */
@@ -411,23 +427,83 @@ function renderInboxPanel() {
 }
 
 /* ==================== STEP 2: 选岗寻源初筛 ==================== */
+function matchRoleSalaryBand(role, salaryBand) {
+  if (!salaryBand) return true;
+  const minK = role?.salaryMinK ?? null;
+  const maxK = role?.salaryMaxK ?? null;
+  const upper = maxK ?? minK;
+  const lower = minK ?? maxK;
+  if (salaryBand === 'under20') return lower !== null && lower <= 20;
+  if (salaryBand === '20-35') return upper !== null && upper >= 20 && lower !== null && lower <= 35;
+  if (salaryBand === '35-50') return upper !== null && upper >= 35 && lower !== null && lower <= 50;
+  if (salaryBand === '50plus') return upper !== null && upper >= 50;
+  return true;
+}
+
+function getFilteredSourcingRoles() {
+  const f = state.sourcingRoleFilter;
+  const terms = String(f.q || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const cityQ = String(f.city || '').trim().toLowerCase();
+  const rank = { urgent: 0, normal: 1, low: 2 };
+
+  return state.roles
+    .filter(r => {
+      if (f.status && r.status !== f.status) return false;
+      if (f.priority && r.priority !== f.priority) return false;
+      if (cityQ && !String(r.hardRules?.city || '').toLowerCase().includes(cityQ)) return false;
+      if (!matchRoleSalaryBand(r, f.salaryBand)) return false;
+      if (terms.length > 0) {
+        const hay = [
+          r.name,
+          ...(r.roleAliases || []),
+          r.hardRules?.city,
+          r.hardRules?.salaryRange,
+          r.hardRules?.minDegree,
+          ...(r.tags || []),
+          ...(r.coreSkills || []),
+          ...(r.searchKeywords || []),
+          ...(r.targetCompanies || []),
+          r.summary,
+          r.jdText
+        ].filter(Boolean).join(' ').toLowerCase();
+        if (!terms.every(t => hay.includes(t))) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => (rank[a.priority] ?? 1) - (rank[b.priority] ?? 1));
+}
+
 function renderSourcingRoleStrip() {
   const strip = $('sourcing-role-strip');
   if (!strip) return;
-  const sorted = [...state.roles].sort((a, b) => {
-    const rank = { urgent: 0, normal: 1, low: 2 };
-    return (rank[a.priority] ?? 1) - (rank[b.priority] ?? 1);
-  });
-  strip.innerHTML = sorted.map(r => {
-    const active = r.id === state.activeRoleId ? 'active' : '';
-    const pText = PRIORITY_TEXT[r.priority] || '常规';
-    return `
-      <button type="button" class="role-pill-card ${active}" data-role-id="${escapeHtml(r.id)}">
-        <div class="role-pill-top"><span>${pText}</span><span>${escapeHtml(r.name)}</span></div>
-        <div class="role-pill-sub">${escapeHtml([r.hardRules?.city, r.hardRules?.minDegree !== '不限' ? r.hardRules?.minDegree : '', `目标 ${r.dailyTarget || 20}人`].filter(Boolean).join(' · '))}</div>
-      </button>
-    `;
-  }).join('');
+  const sorted = getFilteredSourcingRoles();
+  const hasFilter = Object.values(state.sourcingRoleFilter).some(Boolean);
+  const countEl = $('sourcing-role-count');
+  if (countEl) countEl.textContent = `显示 ${sorted.length} / ${state.roles.length} 岗`;
+  const resetBtn = $('btn-sourcing-role-reset');
+  if (resetBtn) resetBtn.classList.toggle('hidden', !hasFilter);
+
+  if (sorted.length === 0) {
+    strip.innerHTML = '<div class="empty-card" style="width:100%;padding:16px;">当前筛选条件下暂无匹配岗位，可调整搜索词或点击「重置」。</div>';
+  } else {
+    strip.innerHTML = sorted.map(r => {
+      const active = r.id === state.activeRoleId ? 'active' : '';
+      const paused = r.status === 'paused' ? 'paused' : '';
+      const pText = PRIORITY_TEXT[r.priority] || '常规';
+      const skills = (r.tags?.length ? r.tags : r.coreSkills || []).slice(0, 3);
+      return `
+        <button type="button" class="role-pill-card ${active} ${paused}" data-role-id="${escapeHtml(r.id)}">
+          <div class="role-pill-top">
+            <span>${pText}</span>
+            <span>${escapeHtml(r.name)}</span>
+            ${r.status === 'paused' ? '<span class="pill gray">暂停</span>' : ''}
+          </div>
+          <div class="role-pill-sub">${escapeHtml([r.hardRules?.city, r.hardRules?.salaryRange, r.hardRules?.minDegree !== '不限' ? r.hardRules?.minDegree : ''].filter(Boolean).join(' · ') || `目标 ${r.dailyTarget || 20}人`)}</div>
+          ${skills.length ? `<div class="role-pill-tags">${skills.map(s => `<span class="role-tag-chip">${escapeHtml(s)}</span>`).join('')}</div>` : ''}
+        </button>
+      `;
+    }).join('');
+  }
 
   const role = state.roles.find(r => r.id === state.activeRoleId);
   const presetEl = $('role-preset-strip');
@@ -446,13 +522,36 @@ function renderSourcingRoleStrip() {
     ].filter(Boolean);
     presetEl.innerHTML = `
       <div><strong>当前生效标准（G18 回显）：</strong>${escapeHtml(parts.join(' ｜ '))}</div>
-      <button type="button" class="btn secondary small" id="btn-edit-active-role">修改本岗标准</button>
+      <div class="header-actions">
+        <button type="button" class="btn primary-outline small" id="btn-view-active-role-jd">👁 查看完整 JD</button>
+        <button type="button" class="btn secondary small" id="btn-edit-active-role">修改本岗标准</button>
+      </div>
     `;
     const kwInput = $('src-keyword');
     if (kwInput && !kwInput.value) {
       kwInput.value = (role.searchKeywords || [])[0] || role.name || '';
     }
   }
+}
+
+function openRoleJdModal(roleId) {
+  const role = state.roles.find(r => r.id === roleId);
+  if (!role) return;
+  $('role-jd-modal-title').textContent = `${role.name} · 完整岗位 JD`;
+  const metaParts = [
+    PRIORITY_TEXT[role.priority] || '常规',
+    role.status === 'open' ? '在招' : '暂停',
+    role.hardRules?.city ? `城市：${role.hardRules.city}` : '',
+    role.hardRules?.salaryRange ? `薪资：${role.hardRules.salaryRange}` : '',
+    role.hardRules?.minDegree && role.hardRules.minDegree !== '不限' ? `学历：${role.hardRules.minDegree}` : '',
+    role.hardRules?.minYears != null ? `年限：${role.hardRules.minYears}${role.hardRules.maxYears != null ? `-${role.hardRules.maxYears}` : '+'}年` : ''
+  ].filter(Boolean);
+  $('role-jd-modal-meta').textContent = metaParts.join(' ｜ ');
+  const tags = role.tags?.length ? role.tags : (role.coreSkills || []);
+  $('role-jd-modal-tags').innerHTML = tags.map(t => `<span class="skill-chip matched">${escapeHtml(t)}</span>`).join('');
+  $('role-jd-modal-body').textContent = role.jdText || role.summary || '该岗位暂未填写 JD 正文，可点击下方按钮前往岗位标准库补充。';
+  $('btn-role-jd-modal-edit').dataset.roleId = role.id;
+  $('role-jd-modal').classList.remove('hidden');
 }
 
 async function loadSourcingCandidates() {
@@ -826,21 +925,156 @@ async function loadLedger() {
 }
 
 /* ==================== Roles & Settings Pages ==================== */
-function renderRolesList() {
-  const listEl = $('roles-list');
-  if (state.roles.length === 0) {
-    listEl.innerHTML = '<div class="muted-text" style="padding:12px;">暂无岗位，请在右侧填写后保存。</div>';
+function populateRoleFacetSelects() {
+  const facets = state.roleFacets || { cities: [], tags: [] };
+  const fillSelect = (sel, defaultLabel, items) => {
+    if (!sel) return;
+    const prev = sel.value;
+    sel.innerHTML = `<option value="">${escapeHtml(defaultLabel)}</option>`;
+    for (const item of items) {
+      const opt = document.createElement('option');
+      opt.value = item.value;
+      opt.textContent = `${item.value} (${item.count})`;
+      sel.appendChild(opt);
+    }
+    if (prev && items.some(i => i.value === prev)) {
+      sel.value = prev;
+    }
+  };
+
+  fillSelect($('roles-filter-city'), '全部城市', facets.cities || []);
+  fillSelect($('roles-filter-tag'), '全部技能标签', facets.tags || []);
+  fillSelect($('sourcing-role-city'), '全部城市', facets.cities || []);
+
+  const quickTagsEl = $('roles-quick-tags');
+  if (quickTagsEl) {
+    const topTags = (facets.tags || []).slice(0, 8);
+    if (topTags.length === 0) {
+      quickTagsEl.innerHTML = '';
+    } else {
+      quickTagsEl.innerHTML = '<span class="muted-text" style="font-size:12px;">热门标签：</span>' + topTags.map(t => {
+        const active = state.rolesFilter.tag === t.value ? 'active' : '';
+        return `<button type="button" class="chip-btn role-quick-tag ${active}" data-tag="${escapeHtml(t.value)}">${escapeHtml(t.value)} (${t.count})</button>`;
+      }).join('');
+    }
+  }
+}
+
+function hasActiveRolesFilter() {
+  const f = state.rolesFilter;
+  return Boolean(f.q || f.status || f.priority || f.city || f.salaryBand || f.tag || f.sort);
+}
+
+async function queryRolesCatalog() {
+  const f = state.rolesFilter;
+  const params = new URLSearchParams();
+  if (f.q) params.set('q', f.q);
+  if (f.status) params.set('status', f.status);
+  if (f.priority) params.set('priority', f.priority);
+  if (f.city) params.set('city', f.city);
+  if (f.salaryBand) params.set('salaryBand', f.salaryBand);
+  if (f.tag) params.set('tag', f.tag);
+  if (f.sort) params.set('sort', f.sort);
+
+  try {
+    const data = await api(`/api/roles${params.toString() ? `?${params.toString()}` : ''}`);
+    state.filteredRoles = data.roles || [];
+    if (data.facets) state.roleFacets = data.facets;
+    if (!hasActiveRolesFilter()) {
+      state.roles = data.roles || [];
+      renderNavBadges();
+    }
+    populateRoleFacetSelects();
+    const matchEl = $('roles-match-count');
+    if (matchEl) {
+      matchEl.textContent = `命中 ${data.filteredTotal ?? state.filteredRoles.length} / ${data.total ?? state.roles.length} 个岗位`;
+    }
+    const resetBtn = $('btn-roles-filter-reset');
+    if (resetBtn) resetBtn.classList.toggle('hidden', !hasActiveRolesFilter());
+    renderRolesList();
+  } catch (err) {
+    toast(`加载岗位列表失败：${err.message}`, 'error');
+  }
+}
+
+function renderRoleOverview(role) {
+  const card = $('role-overview-card');
+  if (!card) return;
+  if (!role) {
+    card.classList.add('hidden');
     return;
   }
-  listEl.innerHTML = state.roles.map(r => `
-    <div class="role-item ${r.id === state.editingRoleId ? 'active' : ''}" data-role-id="${escapeHtml(r.id)}">
-      <div class="role-item-title">
-        <span>${escapeHtml(PRIORITY_TEXT[r.priority] || '')} ${escapeHtml(r.name)}</span>
-        <span class="pill ${r.status === 'open' ? 'green' : 'gray'}">${r.status === 'open' ? '在招' : '暂停'}</span>
+  card.classList.remove('hidden');
+  $('overview-role-name').textContent = role.name;
+  const prPill = $('overview-role-priority');
+  prPill.textContent = PRIORITY_TEXT[role.priority] || '常规';
+  prPill.className = `pill ${role.priority === 'urgent' ? 'red' : role.priority === 'low' ? 'gray' : 'info'}`;
+  const stPill = $('overview-role-status');
+  stPill.textContent = role.status === 'open' ? '在招' : '暂停';
+  stPill.className = `pill ${role.status === 'open' ? 'green' : 'gray'}`;
+
+  const yearsLabel = role.hardRules?.minYears != null || role.hardRules?.maxYears != null
+    ? `${role.hardRules?.minYears ?? 0}-${role.hardRules?.maxYears ?? '不限'}年`
+    : '';
+  const metaParts = [
+    role.hardRules?.city ? `城市：${role.hardRules.city}` : '城市：未指定',
+    role.hardRules?.salaryRange ? `薪资：${role.hardRules.salaryRange}` : '薪资：面议/待补充',
+    role.hardRules?.minDegree && role.hardRules.minDegree !== '不限' ? `学历：${role.hardRules.minDegree}` : '',
+    yearsLabel ? `年限：${yearsLabel}` : '',
+    role.sourceFile ? `来源文件：${role.sourceFile}` : ''
+  ].filter(Boolean);
+  $('overview-role-meta').textContent = metaParts.join(' ｜ ');
+
+  const tags = role.tags?.length ? role.tags : (role.coreSkills || []);
+  $('overview-role-tags').innerHTML = tags.map(t => `<span class="skill-chip matched">${escapeHtml(t)}</span>`).join('');
+
+  const reader = $('role-jd-reader');
+  reader.textContent = role.jdText || role.summary || '暂无 JD 正文，可在下方「岗位 JD 全文」补充。';
+  reader.classList.toggle('hidden', !state.jdReaderExpanded);
+  $('btn-toggle-jd-reader').textContent = state.jdReaderExpanded ? '收起完整 JD' : '展开完整 JD';
+}
+
+function renderRolesList() {
+  const listEl = $('roles-list');
+  const displayRoles = hasActiveRolesFilter() ? state.filteredRoles : state.roles;
+
+  if (state.roles.length === 0) {
+    listEl.innerHTML = '<div class="muted-text" style="padding:12px;">暂无岗位，可点击右上角「📥 批量导入 JD」或「+ 新建岗位」。</div>';
+    return;
+  }
+  if (displayRoles.length === 0) {
+    listEl.innerHTML = `
+      <div class="empty-card" style="padding:20px 14px;">
+        <div style="margin-bottom:8px;">当前筛选条件未命中任何岗位</div>
+        <button type="button" class="btn secondary small" id="btn-empty-reset-roles-filter">清空筛选条件</button>
       </div>
-      <div class="role-item-sub">${escapeHtml([r.hardRules?.city, r.hardRules?.minDegree !== '不限' ? r.hardRules?.minDegree : '', r.hardRules?.salaryRange].filter(Boolean).join(' · ') || '基础筛选标准')}</div>
-    </div>
-  `).join('');
+    `;
+    return;
+  }
+  listEl.innerHTML = displayRoles.map(r => {
+    const tags = (r.tags?.length ? r.tags : r.coreSkills || []).slice(0, 4);
+    const yearsStr = r.hardRules?.minYears != null
+      ? `${r.hardRules.minYears}${r.hardRules.maxYears != null ? `-${r.hardRules.maxYears}` : '+'}年`
+      : '';
+    const subParts = [
+      r.hardRules?.city,
+      r.hardRules?.salaryRange,
+      r.hardRules?.minDegree && r.hardRules.minDegree !== '不限' ? r.hardRules.minDegree : '',
+      yearsStr
+    ].filter(Boolean);
+    const snippet = r.summary || String(r.jdText || '').split(/\r?\n/).find(l => l.trim().length > 6) || '';
+    return `
+      <div class="role-item ${r.id === state.editingRoleId ? 'active' : ''}" data-role-id="${escapeHtml(r.id)}">
+        <div class="role-item-title">
+          <span class="role-item-name">${escapeHtml(PRIORITY_TEXT[r.priority] || '')} ${escapeHtml(r.name)}</span>
+          <span class="pill ${r.status === 'open' ? 'green' : 'gray'}">${r.status === 'open' ? '在招' : '暂停'}</span>
+        </div>
+        <div class="role-item-sub">${escapeHtml(subParts.join(' · ') || '基础筛选标准')}</div>
+        ${tags.length ? `<div class="role-item-tags">${tags.map(t => `<span class="role-tag-chip">${escapeHtml(t)}</span>`).join('')}</div>` : ''}
+        ${snippet ? `<div class="role-item-summary">${escapeHtml(snippet)}</div>` : ''}
+      </div>
+    `;
+  }).join('');
 }
 
 function fillRoleForm(role) {
@@ -872,7 +1106,307 @@ function fillRoleForm(role) {
   $('role-must-kw').value = (role?.mustKeywords || []).join(', ');
   $('role-exclude').value = role?.excludeNotes || '';
   $('role-greet').value = role?.greetTemplate || '您好{姓名}，看到您的履历与我们在招的{岗位}方向比较匹配，方便发一份简历进一步沟通吗？';
+  renderRoleOverview(role);
   renderRolesList();
+}
+
+/* ==================== Batch JD Import Modal ==================== */
+function normalizeClientRoleNameKey(name) {
+  return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function recomputeBatchConflicts() {
+  const existingByKey = new Map(
+    state.roles.map(r => [normalizeClientRoleNameKey(r.name), { id: r.id, name: r.name }])
+  );
+  const seenBatch = new Map();
+  for (const item of state.batchJd.items) {
+    if (!item.ok || !item.draft) continue;
+    const key = normalizeClientRoleNameKey(item.draft.name);
+    const existing = key ? existingByKey.get(key) || null : null;
+    const batchDup = !existing && key ? seenBatch.get(key) || null : null;
+    if (key && !seenBatch.has(key)) seenBatch.set(key, item.fileName);
+    item.conflict = {
+      hasConflict: Boolean(existing || batchDup),
+      reason: existing ? 'existing' : (batchDup ? 'batch_duplicate' : null),
+      existingRoleId: existing?.id || null,
+      existingRoleName: existing?.name || null,
+      duplicateOfFile: batchDup
+    };
+  }
+}
+
+function openBatchJdModal() {
+  recomputeBatchConflicts();
+  renderBatchJdPreview();
+  $('batch-jd-modal').classList.remove('hidden');
+}
+
+async function handleBatchJdFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (files.length === 0) return;
+
+  state.batchJd.loading = true;
+  $('batch-jd-footer-hint').textContent = `正在解析 ${files.length} 份 JD 文件...`;
+  $('btn-batch-jd-commit').disabled = true;
+
+  try {
+    const payloadFiles = [];
+    for (const file of files) {
+      payloadFiles.push({ name: file.name, contentBase64: await fileToBase64(file) });
+    }
+    const preview = await api('/api/roles/batch-import/preview', {
+      method: 'POST',
+      body: JSON.stringify({ files: payloadFiles })
+    });
+    const offset = state.batchJd.items.length;
+    const appended = (preview.items || []).map((item, idx) => ({
+      ...item,
+      localId: `jd_${Date.now()}_${offset + idx}`,
+      conflictPolicy: '' // '' means follow global policy
+    }));
+    state.batchJd.items.push(...appended);
+    recomputeBatchConflicts();
+    renderBatchJdPreview();
+    if (preview.failedCount > 0) {
+      toast(`已解析 ${preview.total} 份文件：${preview.okCount} 份可导入，${preview.failedCount} 份解析失败（请查看告警）`, 'error');
+    } else {
+      toast(`已解析 ${preview.okCount} 份岗位 JD，请核对字段与冲突策略后确认导入`, 'ok');
+    }
+  } catch (err) {
+    toast(`批量解析失败：${err.message}`, 'error');
+  } finally {
+    state.batchJd.loading = false;
+    renderBatchJdPreview();
+  }
+}
+
+function renderBatchJdPreview() {
+  const items = state.batchJd.items;
+  const toolbar = $('batch-jd-toolbar');
+  const listEl = $('batch-jd-preview-list');
+  const commitBtn = $('btn-batch-jd-commit');
+  const hintEl = $('batch-jd-footer-hint');
+
+  if (items.length === 0) {
+    toolbar.classList.add('hidden');
+    listEl.innerHTML = '';
+    commitBtn.disabled = true;
+    commitBtn.textContent = '确认批量导入';
+    hintEl.textContent = '请先选择或拖入需要导入的 JD 文件（.docx / .pdf / .md / .txt）';
+    return;
+  }
+
+  toolbar.classList.remove('hidden');
+  const okItems = items.filter(i => i.ok);
+  const selectedItems = okItems.filter(i => i.selected);
+  const failedCount = items.filter(i => !i.ok).length;
+  const conflictCount = okItems.filter(i => i.conflict?.hasConflict).length;
+  const warnCount = okItems.filter(i => (i.warnings || []).length > 0).length;
+
+  $('batch-jd-summary').innerHTML = `
+    <span class="pill info">共 ${items.length} 份</span>
+    <span class="pill green">可导入 ${okItems.length}</span>
+    ${conflictCount > 0 ? `<span class="pill amber">重名冲突 ${conflictCount}</span>` : ''}
+    ${warnCount > 0 ? `<span class="pill amber">含告警 ${warnCount}</span>` : ''}
+    ${failedCount > 0 ? `<span class="pill red">解析失败 ${failedCount}</span>` : ''}
+  `;
+  $('batch-jd-check-all').checked = okItems.length > 0 && selectedItems.length === okItems.length;
+  $('batch-jd-conflict-policy').value = state.batchJd.conflictPolicy;
+
+  listEl.innerHTML = items.map(item => {
+    const formatBadge = `<span class="pill gray">.${escapeHtml((item.format || 'file').toUpperCase())}</span>`;
+    if (!item.ok) {
+      return `
+        <div class="jd-preview-card is-error" data-local-id="${escapeHtml(item.localId)}">
+          <div class="jd-preview-head">
+            <div class="jd-preview-head-left">
+              <input type="checkbox" disabled>
+              <span class="jd-preview-file">${escapeHtml(item.fileName)}</span>
+              ${formatBadge}
+              <span class="pill red">解析失败 · ${escapeHtml(item.code || 'ERR')}</span>
+            </div>
+            <button type="button" class="btn secondary small btn-remove-jd-item" data-local-id="${escapeHtml(item.localId)}">移除</button>
+          </div>
+          <div class="jd-alert error">⚠ ${escapeHtml(item.error || '无法解析该文件')}</div>
+        </div>
+      `;
+    }
+
+    const d = item.draft;
+    const isConflict = Boolean(item.conflict?.hasConflict);
+    const cardCls = [
+      'jd-preview-card',
+      isConflict ? 'is-conflict' : '',
+      !item.selected ? 'is-unchecked' : ''
+    ].filter(Boolean).join(' ');
+    const statusPill = isConflict
+      ? '<span class="pill amber">重名冲突</span>'
+      : (item.warnings?.length ? '<span class="pill amber">可导入（含提醒）</span>' : '<span class="pill green">解析正常</span>');
+    const conflictBanner = isConflict
+      ? `<div class="jd-alert warn">
+          <strong>重名冲突：</strong>${item.conflict.reason === 'existing'
+            ? `与岗位库中已有岗位「${escapeHtml(item.conflict.existingRoleName)}」重名`
+            : `与同批文件「${escapeHtml(item.conflict.duplicateOfFile)}」解析出同名岗位`}
+          ；可在右侧单独覆盖冲突策略，或直接修改岗位名称消除冲突。
+        </div>`
+      : '';
+    const nonConflictWarnings = (item.warnings || []).filter(w => !w.includes('重名') && !w.includes('同名'));
+    const warnBanner = nonConflictWarnings.length > 0
+      ? `<div class="jd-alert warn">⚠ ${nonConflictWarnings.map(escapeHtml).join('；')}</div>`
+      : '';
+    const skillsStr = (d.coreSkills || []).join(', ');
+    const excerpt = String(d.jdText || '').slice(0, 600);
+
+    return `
+      <div class="${cardCls}" data-local-id="${escapeHtml(item.localId)}">
+        <div class="jd-preview-head">
+          <div class="jd-preview-head-left">
+            <input type="checkbox" class="jd-item-check" data-local-id="${escapeHtml(item.localId)}" ${item.selected ? 'checked' : ''}>
+            <span class="jd-preview-file">${escapeHtml(item.fileName)}</span>
+            ${formatBadge}
+            ${statusPill}
+          </div>
+          <div class="header-actions">
+            ${isConflict ? `
+              <select class="jd-edit-policy" data-local-id="${escapeHtml(item.localId)}" title="单条冲突处理策略" style="width:auto;padding:4px 8px;font-size:12px;">
+                <option value="" ${!item.conflictPolicy ? 'selected' : ''}>冲突策略：跟随全局</option>
+                <option value="skip" ${item.conflictPolicy === 'skip' ? 'selected' : ''}>跳过</option>
+                <option value="overwrite" ${item.conflictPolicy === 'overwrite' ? 'selected' : ''}>覆盖已有</option>
+                <option value="rename" ${item.conflictPolicy === 'rename' ? 'selected' : ''}>自动重命名</option>
+              </select>
+            ` : ''}
+            <button type="button" class="btn secondary small btn-remove-jd-item" data-local-id="${escapeHtml(item.localId)}">移除</button>
+          </div>
+        </div>
+        ${conflictBanner}
+        ${warnBanner}
+        <div class="jd-edit-grid">
+          <div class="jd-edit-field span-2">
+            <label>岗位名称 *</label>
+            <input type="text" class="jd-edit-name" data-local-id="${escapeHtml(item.localId)}" value="${escapeHtml(d.name)}">
+          </div>
+          <div class="jd-edit-field">
+            <label>工作城市</label>
+            <input type="text" class="jd-edit-city" data-local-id="${escapeHtml(item.localId)}" value="${escapeHtml(d.hardRules?.city || '')}" placeholder="如：深圳 / 上海">
+          </div>
+          <div class="jd-edit-field">
+            <label>薪资范围</label>
+            <input type="text" class="jd-edit-salary" data-local-id="${escapeHtml(item.localId)}" value="${escapeHtml(d.hardRules?.salaryRange || '')}" placeholder="如：25-40K">
+          </div>
+          <div class="jd-edit-field">
+            <label>招聘状态</label>
+            <select class="jd-edit-status" data-local-id="${escapeHtml(item.localId)}">
+              <option value="open" ${d.status === 'open' ? 'selected' : ''}>在招</option>
+              <option value="paused" ${d.status === 'paused' ? 'selected' : ''}>暂停</option>
+            </select>
+          </div>
+          <div class="jd-edit-field">
+            <label>优先级</label>
+            <select class="jd-edit-priority" data-local-id="${escapeHtml(item.localId)}">
+              <option value="urgent" ${d.priority === 'urgent' ? 'selected' : ''}>🔥急岗</option>
+              <option value="normal" ${d.priority === 'normal' ? 'selected' : ''}>常规</option>
+              <option value="low" ${d.priority === 'low' ? 'selected' : ''}>低优</option>
+            </select>
+          </div>
+          <div class="jd-edit-field">
+            <label>学历底线</label>
+            <select class="jd-edit-degree" data-local-id="${escapeHtml(item.localId)}">
+              ${['不限', '大专', '本科', '统招本科', '硕士', '博士'].map(deg => `<option value="${deg}" ${(d.hardRules?.minDegree || '不限') === deg ? 'selected' : ''}>${deg}</option>`).join('')}
+            </select>
+          </div>
+          <div class="jd-edit-field">
+            <label>最低年限（年）</label>
+            <input type="number" class="jd-edit-min-years" data-local-id="${escapeHtml(item.localId)}" min="0" max="40" value="${d.hardRules?.minYears ?? ''}" placeholder="留空不限">
+          </div>
+          <div class="jd-edit-field span-2">
+            <label>技能标签 / 命脉技能（逗号分隔）</label>
+            <input type="text" class="jd-edit-skills" data-local-id="${escapeHtml(item.localId)}" value="${escapeHtml(skillsStr)}" placeholder="如：Rust, C++, Linux">
+          </div>
+          <div class="jd-edit-field span-2">
+            <label>摘要预览</label>
+            <input type="text" class="jd-edit-summary" data-local-id="${escapeHtml(item.localId)}" value="${escapeHtml(d.summary || '')}" placeholder="一句话摘要">
+          </div>
+        </div>
+        <details class="jd-raw-details">
+          <summary>查看解析原文摘录（${String(d.jdText || '').length} 字）</summary>
+          <div class="jd-raw-excerpt">${escapeHtml(excerpt)}${String(d.jdText || '').length > 600 ? '\n…（导入后保留完整原文）' : ''}</div>
+        </details>
+      </div>
+    `;
+  }).join('');
+
+  const canCommit = selectedItems.length > 0 && !state.batchJd.loading && !state.batchJd.committing;
+  commitBtn.disabled = !canCommit;
+  commitBtn.textContent = state.batchJd.committing
+    ? '正在导入...'
+    : `一键导入已选 (${selectedItems.length}) 个岗位`;
+  hintEl.textContent = selectedItems.length > 0
+    ? `已勾选 ${selectedItems.length} / ${okItems.length} 份可导入岗位（冲突默认策略：${state.batchJd.conflictPolicy}）`
+    : '请至少勾选 1 份解析成功的岗位';
+}
+
+async function commitBatchJdImport() {
+  const selected = state.batchJd.items.filter(i => i.ok && i.selected && i.draft);
+  if (selected.length === 0) {
+    toast('请先勾选至少 1 份可导入的岗位 JD', 'error');
+    return;
+  }
+
+  state.batchJd.committing = true;
+  renderBatchJdPreview();
+  try {
+    const payloadItems = selected.map(item => ({
+      ...item.draft,
+      fileName: item.fileName,
+      conflictPolicy: item.conflictPolicy || undefined
+    }));
+    const res = await api('/api/roles/batch-import/commit', {
+      method: 'POST',
+      body: JSON.stringify({
+        items: payloadItems,
+        conflictPolicy: state.batchJd.conflictPolicy
+      })
+    });
+
+    state.roles = res.roles || state.roles;
+    if (res.facets) state.roleFacets = res.facets;
+    if (res.navCounts) state.navCounts = res.navCounts;
+
+    const firstImported = (res.results || []).find(r => r.role)?.role || null;
+    if (firstImported) {
+      state.activeRoleId = firstImported.id;
+    }
+
+    renderRoleSelectors();
+    renderNavBadges();
+    await queryRolesCatalog();
+    if (firstImported) {
+      fillRoleForm(firstImported);
+    }
+    if (state.activePage === 'step2-sourcing') {
+      renderSourcingRoleStrip();
+      void loadSourcingCandidates();
+    }
+
+    const s = res.summary || {};
+    const parts = [
+      s.created ? `新增 ${s.created}` : '',
+      s.overwritten ? `覆盖 ${s.overwritten}` : '',
+      s.renamed ? `重命名 ${s.renamed}` : '',
+      s.skipped ? `跳过 ${s.skipped}` : '',
+      s.failed ? `失败 ${s.failed}` : ''
+    ].filter(Boolean);
+    toast(`批量导入完成：${parts.join('、') || '已处理'}`, s.importedCount > 0 ? 'ok' : '');
+
+    state.batchJd.items = [];
+    $('batch-jd-modal').classList.add('hidden');
+  } catch (err) {
+    toast(`批量导入失败：${err.message}`, 'error');
+  } finally {
+    state.batchJd.committing = false;
+    renderBatchJdPreview();
+  }
 }
 
 function fillSettingsForm() {
@@ -967,6 +1501,9 @@ function bindEvents() {
   $('btn-goto-step2').addEventListener('click', () => switchPage('step2-sourcing'));
   $('btn-goto-roles').addEventListener('click', () => { switchPage('roles'); fillRoleForm(null); });
   $('btn-sourcing-goto-roles').addEventListener('click', () => switchPage('roles'));
+  $('btn-open-batch-jd').addEventListener('click', openBatchJdModal);
+  $('btn-sourcing-batch-import').addEventListener('click', openBatchJdModal);
+  $('btn-empty-batch-import').addEventListener('click', openBatchJdModal);
   $('btn-cancel-job').addEventListener('click', async () => {
     if (!state.activeJobId) return;
     try { await api(`/api/jobs/${encodeURIComponent(state.activeJobId)}/cancel`, { method: 'POST' }); } catch (err) { toast(err.message, 'error'); }
@@ -1062,6 +1599,30 @@ function bindEvents() {
   });
 
   // --- Step 2: Sourcing ---
+  const syncSourcingRoleFilter = () => {
+    state.sourcingRoleFilter = {
+      q: $('sourcing-role-search').value.trim(),
+      status: $('sourcing-role-status').value,
+      city: $('sourcing-role-city').value,
+      priority: $('sourcing-role-priority').value,
+      salaryBand: $('sourcing-role-salary').value
+    };
+    renderSourcingRoleStrip();
+  };
+  $('sourcing-role-search').addEventListener('input', syncSourcingRoleFilter);
+  $('sourcing-role-status').addEventListener('change', syncSourcingRoleFilter);
+  $('sourcing-role-city').addEventListener('change', syncSourcingRoleFilter);
+  $('sourcing-role-priority').addEventListener('change', syncSourcingRoleFilter);
+  $('sourcing-role-salary').addEventListener('change', syncSourcingRoleFilter);
+  $('btn-sourcing-role-reset').addEventListener('click', () => {
+    $('sourcing-role-search').value = '';
+    $('sourcing-role-status').value = '';
+    $('sourcing-role-city').value = '';
+    $('sourcing-role-priority').value = '';
+    $('sourcing-role-salary').value = '';
+    syncSourcingRoleFilter();
+  });
+
   $('sourcing-role-strip').addEventListener('click', (e) => {
     const card = e.target.closest('.role-pill-card');
     if (!card) return;
@@ -1071,11 +1632,22 @@ function bindEvents() {
     void loadSourcingCandidates();
   });
   $('role-preset-strip').addEventListener('click', (e) => {
+    if (e.target.closest('#btn-view-active-role-jd')) {
+      openRoleJdModal(state.activeRoleId);
+      return;
+    }
     if (e.target.closest('#btn-edit-active-role')) {
       const role = state.roles.find(r => r.id === state.activeRoleId);
       switchPage('roles');
       if (role) fillRoleForm(role);
     }
+  });
+  $('btn-role-jd-modal-edit').addEventListener('click', (e) => {
+    const rid = e.currentTarget.dataset.roleId;
+    $('role-jd-modal').classList.add('hidden');
+    const role = state.roles.find(r => r.id === rid);
+    switchPage('roles');
+    if (role) fillRoleForm(role);
   });
   $('src-mode').addEventListener('change', (e) => {
     $('src-kw-wrap').classList.toggle('hidden', e.target.value !== 'search_single');
@@ -1384,12 +1956,175 @@ function bindEvents() {
   });
 
   // --- Roles ---
+  const triggerRolesFilterQuery = (debounced = false) => {
+    state.rolesFilter = {
+      q: $('roles-filter-query').value.trim(),
+      status: $('roles-filter-status').value,
+      priority: $('roles-filter-priority').value,
+      city: $('roles-filter-city').value,
+      salaryBand: $('roles-filter-salary').value,
+      tag: $('roles-filter-tag').value,
+      sort: $('roles-filter-sort').value
+    };
+    if (state.rolesFilterTimer) {
+      clearTimeout(state.rolesFilterTimer);
+      state.rolesFilterTimer = null;
+    }
+    if (debounced) {
+      state.rolesFilterTimer = setTimeout(() => { void queryRolesCatalog(); }, 150);
+    } else {
+      void queryRolesCatalog();
+    }
+  };
+  const resetRolesFilter = () => {
+    $('roles-filter-query').value = '';
+    $('roles-filter-status').value = '';
+    $('roles-filter-priority').value = '';
+    $('roles-filter-city').value = '';
+    $('roles-filter-salary').value = '';
+    $('roles-filter-tag').value = '';
+    $('roles-filter-sort').value = '';
+    triggerRolesFilterQuery(false);
+  };
+
+  $('roles-filter-query').addEventListener('input', () => triggerRolesFilterQuery(true));
+  $('roles-filter-status').addEventListener('change', () => triggerRolesFilterQuery(false));
+  $('roles-filter-priority').addEventListener('change', () => triggerRolesFilterQuery(false));
+  $('roles-filter-city').addEventListener('change', () => triggerRolesFilterQuery(false));
+  $('roles-filter-salary').addEventListener('change', () => triggerRolesFilterQuery(false));
+  $('roles-filter-tag').addEventListener('change', () => triggerRolesFilterQuery(false));
+  $('roles-filter-sort').addEventListener('change', () => triggerRolesFilterQuery(false));
+  $('btn-roles-filter-reset').addEventListener('click', resetRolesFilter);
+  $('roles-quick-tags').addEventListener('click', (e) => {
+    const chip = e.target.closest('.role-quick-tag');
+    if (!chip) return;
+    const tagVal = chip.dataset.tag;
+    $('roles-filter-tag').value = state.rolesFilter.tag === tagVal ? '' : tagVal;
+    triggerRolesFilterQuery(false);
+  });
+
+  $('btn-role-goto-sourcing').addEventListener('click', () => {
+    if (!state.editingRoleId) return;
+    state.activeRoleId = state.editingRoleId;
+    switchPage('step2-sourcing');
+  });
+  $('btn-role-goto-ledger').addEventListener('click', () => {
+    if (!state.editingRoleId) return;
+    $('ledger-filter-role').value = state.editingRoleId;
+    switchPage('step5-board');
+  });
+  $('btn-toggle-jd-reader').addEventListener('click', () => {
+    state.jdReaderExpanded = !state.jdReaderExpanded;
+    const role = state.roles.find(r => r.id === state.editingRoleId) || state.filteredRoles.find(r => r.id === state.editingRoleId);
+    renderRoleOverview(role);
+  });
+
   $('btn-new-role').addEventListener('click', () => fillRoleForm(null));
   $('roles-list').addEventListener('click', (e) => {
+    if (e.target.closest('#btn-empty-reset-roles-filter')) {
+      resetRolesFilter();
+      return;
+    }
     const item = e.target.closest('.role-item');
     if (!item) return;
-    const role = state.roles.find(r => r.id === item.dataset.roleId);
-    if (role) fillRoleForm(role);
+    const role = state.roles.find(r => r.id === item.dataset.roleId)
+      || state.filteredRoles.find(r => r.id === item.dataset.roleId);
+    if (role) {
+      state.activeRoleId = role.id;
+      fillRoleForm(role);
+    }
+  });
+
+  // --- Batch JD Import Modal Events ---
+  $('batch-jd-file-input').addEventListener('change', (e) => {
+    void handleBatchJdFiles(e.target.files);
+    e.target.value = '';
+  });
+  const batchDz = $('batch-jd-dropzone');
+  batchDz.addEventListener('dragover', (e) => { e.preventDefault(); batchDz.classList.add('dragover'); });
+  batchDz.addEventListener('dragleave', () => batchDz.classList.remove('dragover'));
+  batchDz.addEventListener('drop', (e) => {
+    e.preventDefault();
+    batchDz.classList.remove('dragover');
+    void handleBatchJdFiles(e.dataTransfer?.files);
+  });
+  $('batch-jd-check-all').addEventListener('change', (e) => {
+    for (const item of state.batchJd.items) {
+      if (item.ok) item.selected = e.target.checked;
+    }
+    renderBatchJdPreview();
+  });
+  $('batch-jd-conflict-policy').addEventListener('change', (e) => {
+    state.batchJd.conflictPolicy = e.target.value;
+    renderBatchJdPreview();
+  });
+  $('btn-batch-jd-clear').addEventListener('click', () => {
+    state.batchJd.items = [];
+    renderBatchJdPreview();
+  });
+  $('btn-batch-jd-commit').addEventListener('click', () => { void commitBatchJdImport(); });
+  $('batch-jd-preview-list').addEventListener('click', (e) => {
+    const rmBtn = e.target.closest('.btn-remove-jd-item');
+    if (rmBtn) {
+      state.batchJd.items = state.batchJd.items.filter(i => i.localId !== rmBtn.dataset.localId);
+      recomputeBatchConflicts();
+      renderBatchJdPreview();
+      return;
+    }
+    const chk = e.target.closest('.jd-item-check');
+    if (chk) {
+      const target = state.batchJd.items.find(i => i.localId === chk.dataset.localId);
+      if (target) {
+        target.selected = chk.checked;
+        renderBatchJdPreview();
+      }
+    }
+  });
+  $('batch-jd-preview-list').addEventListener('input', (e) => {
+    const el = e.target;
+    const localId = el.dataset?.localId;
+    if (!localId) return;
+    const item = state.batchJd.items.find(i => i.localId === localId);
+    if (!item || !item.draft) return;
+    if (el.classList.contains('jd-edit-name')) {
+      item.draft.name = el.value;
+      recomputeBatchConflicts();
+      // Update conflict border smoothly without blowing away focus
+      const card = el.closest('.jd-preview-card');
+      if (card) card.classList.toggle('is-conflict', Boolean(item.conflict?.hasConflict));
+    } else if (el.classList.contains('jd-edit-city')) {
+      item.draft.hardRules.city = el.value;
+    } else if (el.classList.contains('jd-edit-salary')) {
+      item.draft.hardRules.salaryRange = el.value;
+    } else if (el.classList.contains('jd-edit-min-years')) {
+      item.draft.hardRules.minYears = el.value === '' ? null : Number(el.value);
+    } else if (el.classList.contains('jd-edit-skills')) {
+      const list = el.value.split(/[,，、;；\n]+/).map(s => s.trim()).filter(Boolean);
+      item.draft.coreSkills = list;
+      item.draft.tags = list;
+      item.draft.searchKeywords = list.slice(0, 6);
+    } else if (el.classList.contains('jd-edit-summary')) {
+      item.draft.summary = el.value;
+    }
+  });
+  $('batch-jd-preview-list').addEventListener('change', (e) => {
+    const el = e.target;
+    const localId = el.dataset?.localId;
+    if (!localId) return;
+    const item = state.batchJd.items.find(i => i.localId === localId);
+    if (!item || !item.draft) return;
+    if (el.classList.contains('jd-edit-status')) {
+      item.draft.status = el.value;
+    } else if (el.classList.contains('jd-edit-priority')) {
+      item.draft.priority = el.value;
+    } else if (el.classList.contains('jd-edit-degree')) {
+      item.draft.hardRules.minDegree = el.value;
+    } else if (el.classList.contains('jd-edit-policy')) {
+      item.conflictPolicy = el.value;
+    } else if (el.classList.contains('jd-edit-name')) {
+      recomputeBatchConflicts();
+      renderBatchJdPreview();
+    }
   });
   $('btn-extract-jd').addEventListener('click', async () => {
     const jdText = $('role-jd').value.trim();
@@ -1469,9 +2204,11 @@ function bindEvents() {
       const res = id
         ? await api(`/api/roles/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) })
         : await api('/api/roles', { method: 'POST', body: JSON.stringify(payload) });
-      const { roles } = await api('/api/roles');
+      const { roles, facets } = await api('/api/roles');
       state.roles = roles;
+      if (facets) state.roleFacets = facets;
       renderRoleSelectors();
+      await queryRolesCatalog();
       fillRoleForm(res.role);
       void refreshNavCounts();
       toast('岗位标准已保存', 'ok');
@@ -1482,9 +2219,11 @@ function bindEvents() {
     if (!id || !confirm('确定删除这个岗位吗？（已有候选人历史记录仍保留在台账中）')) return;
     try {
       await api(`/api/roles/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      const { roles } = await api('/api/roles');
+      const { roles, facets } = await api('/api/roles');
       state.roles = roles;
+      if (facets) state.roleFacets = facets;
       renderRoleSelectors();
+      await queryRolesCatalog();
       fillRoleForm(state.roles[0] || null);
       void refreshNavCounts();
       toast('岗位已删除', 'ok');
@@ -1571,16 +2310,29 @@ async function bootstrap() {
     state.dataDir = data.dataDir;
     state.settings = data.settings;
     state.roles = data.roles || [];
+    state.filteredRoles = state.roles;
+    if (data.roleFacets) state.roleFacets = data.roleFacets;
     state.navCounts = data.navCounts || state.navCounts;
     state.platformStatus = data.platformStatus;
 
     renderStatusIndicators();
     renderNavBadges();
+    populateRoleFacetSelects();
     renderRoleSelectors();
     fillRoleForm(state.roles[0] || null);
     fillSettingsForm();
-    // 默认落在「① 收件日清」
-    await loadLatestInbox();
+    const matchEl = $('roles-match-count');
+    if (matchEl) matchEl.textContent = `命中 ${state.roles.length} / ${state.roles.length} 个岗位`;
+
+    const validPages = new Set(['step1-inbox', 'step2-sourcing', 'step3-outbound', 'step4-collect', 'step5-board', 'roles', 'settings']);
+    const queryPage = new URLSearchParams(window.location.search).get('page') || '';
+    const hashPage = window.location.hash.replace(/^#/, '');
+    const initialPage = validPages.has(queryPage) ? queryPage : (validPages.has(hashPage) ? hashPage : 'step1-inbox');
+    if (initialPage !== 'step1-inbox') {
+      switchPage(initialPage);
+    } else {
+      await loadLatestInbox();
+    }
   } catch (err) {
     toast(`初始化失败：${err.message}`, 'error');
   }

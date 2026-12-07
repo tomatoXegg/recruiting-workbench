@@ -12,6 +12,12 @@ import { readRunActivity, readRunHighlights, readRunResults } from './results.mj
 import { readWorkspaceOverview } from './overview.mjs';
 import { actionError } from './actions.mjs';
 import { applyDecisionCommand } from './decisions.mjs';
+import { commitBatchJdImport, MAX_BATCH_FILES, previewBatchJdImport } from './jd-import.mjs';
+import { readRoleCatalog, readRoleJdDetail } from './jd-catalog.mjs';
+import { MAX_JD_FILE_BYTES } from './jd-parser.mjs';
+
+const MAX_BATCH_PREVIEW_BYTES = 32 * 1024 * 1024;
+const MAX_BATCH_COMMIT_BYTES = 12 * 1024 * 1024;
 
 const WEB_DECISION_OPS = new Set(['decide', 'snooze', 'revise', 'reopen', 'cancel', 'resolve-history']);
 const DECISION_MESSAGES = {
@@ -65,6 +71,52 @@ async function readJsonRequest(request, fields = ['role', 'status', 'revision'],
   catch { throw Object.assign(new Error('请求正文不是有效 JSON'), { code: 'JSON_INVALID', status: 400 }); }
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== fields.length || Object.keys(value).some(key => !fields.includes(key))) throw Object.assign(new Error(`保存请求仅接受 ${fields.join('、')}`), { code: invalidCode, status: 400 });
   return value;
+}
+
+async function readFlexibleJsonRequest(request, { maxBytes, requiredFields = [], optionalFields = [], invalidCode = 'JD_IMPORT_INPUT_INVALID' }) {
+  if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(request.headers['content-type'] ?? '')) {
+    throw Object.assign(new Error('请求必须使用 JSON'), { code: 'JSON_REQUIRED', status: 415 });
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > maxBytes) {
+      throw Object.assign(new Error('批量导入请求体积超过上限'), { code: 'REQUEST_TOO_LARGE', status: 413 });
+    }
+    chunks.push(chunk);
+  }
+  let value;
+  try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { throw Object.assign(new Error('请求正文不是有效 JSON'), { code: 'JSON_INVALID', status: 400 }); }
+  const allowed = new Set([...requiredFields, ...optionalFields]);
+  if (
+    !value || typeof value !== 'object' || Array.isArray(value) ||
+    requiredFields.some(key => !Object.hasOwn(value, key)) ||
+    Object.keys(value).some(key => !allowed.has(key))
+  ) {
+    throw Object.assign(new Error(`请求字段无效，仅接受 ${[...allowed].join('、')}`), { code: invalidCode, status: 400 });
+  }
+  return value;
+}
+
+function decodeUploadedFiles(rawFiles) {
+  if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+    throw Object.assign(new Error('请至少上传 1 份 JD 文件'), { code: 'JD_IMPORT_EMPTY', status: 400 });
+  }
+  if (rawFiles.length > MAX_BATCH_FILES) {
+    throw Object.assign(new Error(`单批最多支持导入 ${MAX_BATCH_FILES} 份 JD 文件`), { code: 'JD_IMPORT_TOO_MANY_FILES', status: 400 });
+  }
+  return rawFiles.map((entry, idx) => {
+    if (!entry || typeof entry !== 'object' || typeof entry.name !== 'string' || !entry.name.trim() || typeof entry.contentBase64 !== 'string') {
+      throw Object.assign(new Error(`第 ${idx + 1} 份文件缺少文件名或内容`), { code: 'JD_IMPORT_INPUT_INVALID', status: 400 });
+    }
+    const bytes = Buffer.from(entry.contentBase64, 'base64');
+    if (bytes.length > MAX_JD_FILE_BYTES) {
+      throw Object.assign(new Error(`文件「${entry.name}」超过单文件大小上限`), { code: 'JD_FILE_TOO_LARGE', status: 413 });
+    }
+    return { name: path.basename(entry.name.trim()), bytes };
+  });
 }
 
 export async function createBoardServer({ workspace, now, read = readSnapshot }) {
@@ -122,12 +174,55 @@ export async function createBoardServer({ workspace, now, read = readSnapshot })
     const params = new URLSearchParams(url.searchParams);
     params.delete('workspace');
     const resource = `${url.pathname}${params.size ? `?${params}` : ''}`;
-    if (request.method === 'POST' && ['/api/roles/status', '/api/roles/alias', '/api/candidates/materials', '/api/decisions'].includes(resource)) {
+    if (request.method === 'POST' && ['/api/roles/status', '/api/roles/alias', '/api/roles/batch-import/preview', '/api/roles/batch-import/commit', '/api/candidates/materials', '/api/decisions'].includes(resource)) {
       const token = request.headers['x-csrf-token'];
       if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token) || !timingSafeEqual(Buffer.from(token), Buffer.from(csrfToken)) || (!sameOrigin && request.headers['sec-fetch-site'] !== 'same-origin')) {
         send(403, 'application/json; charset=utf-8', JSON.stringify({ error: { code: 'CSRF_REJECTED', message: '请从本机看板重新打开页面后再保存' } })); return;
       }
       try {
+        if (resource === '/api/roles/batch-import/preview') {
+          const payload = await readFlexibleJsonRequest(request, {
+            maxBytes: MAX_BATCH_PREVIEW_BYTES,
+            requiredFields: ['files'],
+            optionalFields: ['conflictStrategy', 'defaultStatus', 'defaultPriority']
+          });
+          const decodedFiles = decodeUploadedFiles(payload.files);
+          const preview = await previewBatchJdImport({
+            workspace: root,
+            files: decodedFiles,
+            conflictStrategy: payload.conflictStrategy,
+            defaultStatus: payload.defaultStatus,
+            defaultPriority: payload.defaultPriority
+          });
+          send(200, 'application/json; charset=utf-8', JSON.stringify(preview));
+          return;
+        }
+        if (resource === '/api/roles/batch-import/commit') {
+          const payload = await readFlexibleJsonRequest(request, {
+            maxBytes: MAX_BATCH_COMMIT_BYTES,
+            requiredFields: ['items'],
+            optionalFields: ['conflictStrategy', 'reason']
+          });
+          const report = await commitBatchJdImport({
+            workspace: root,
+            items: payload.items,
+            conflictStrategy: payload.conflictStrategy,
+            reason: payload.reason,
+            now
+          });
+          const { created, updated, renamed, skipped, failed } = report.summary;
+          const parts = [];
+          if (created) parts.push(`新建 ${created} 岗`);
+          if (updated) parts.push(`更新 ${updated} 岗`);
+          if (renamed) parts.push(`重命名新建 ${renamed} 岗`);
+          if (skipped) parts.push(`跳过 ${skipped} 岗`);
+          if (failed) parts.push(`失败 ${failed} 岗`);
+          send(200, 'application/json; charset=utf-8', JSON.stringify({
+            ...report,
+            message: parts.length ? `批量导入完成：${parts.join('，')}` : '批量导入未写入任何岗位'
+          }));
+          return;
+        }
         if (resource === '/api/decisions') {
           const payload = await readJsonRequest(request, ['operation', 'input'], 'DECISION_INPUT_INVALID');
           if (typeof payload.operation !== 'string' || !WEB_DECISION_OPS.has(payload.operation)) {
@@ -153,13 +248,26 @@ export async function createBoardServer({ workspace, now, read = readSnapshot })
     }
     if (url.pathname === '/api/health') {
       if (params.size) { send(400, 'application/json; charset=utf-8', JSON.stringify({ error: { code: 'HEALTH_INPUT_INVALID', message: '健康检查不接受其他参数' } })); return; }
-      send(200, 'application/json; charset=utf-8', JSON.stringify({ service: 'recruiting-board', schemaVersion: 1, capabilities: ['snapshot', 'run-results', 'run-activity', 'workspace-overview', 'run-highlights', 'web-decisions'], workspaceKey })); return;
+      send(200, 'application/json; charset=utf-8', JSON.stringify({ service: 'recruiting-board', schemaVersion: 1, capabilities: ['snapshot', 'run-results', 'run-activity', 'workspace-overview', 'run-highlights', 'web-decisions', 'batch-jd-import', 'role-catalog'], workspaceKey })); return;
     }
     if (resource === '/api/session') {
       send(200, 'application/json; charset=utf-8', JSON.stringify({ csrfToken })); return;
     }
     if (resource === '/api/roles') {
       try { send(200, 'application/json; charset=utf-8', JSON.stringify(await readRoleInfo(root))); }
+      catch (error) { send(error.status ?? 500, 'application/json; charset=utf-8', JSON.stringify(actionError(error))); }
+      return;
+    }
+    if (resource === '/api/roles/catalog') {
+      try { send(200, 'application/json; charset=utf-8', JSON.stringify(await readRoleCatalog(root))); }
+      catch (error) { send(error.status ?? 500, 'application/json; charset=utf-8', JSON.stringify(actionError(error))); }
+      return;
+    }
+    if (url.pathname === '/api/roles/jd') {
+      if ([...params.keys()].length !== 1 || params.getAll('role').length !== 1) {
+        send(400, 'application/json; charset=utf-8', JSON.stringify({ error: { code: 'ROLE_INPUT_INVALID', message: '岗位 JD 请求仅接受一个 role 参数' } })); return;
+      }
+      try { send(200, 'application/json; charset=utf-8', JSON.stringify(await readRoleJdDetail(root, params.get('role')))); }
       catch (error) { send(error.status ?? 500, 'application/json; charset=utf-8', JSON.stringify(actionError(error))); }
       return;
     }

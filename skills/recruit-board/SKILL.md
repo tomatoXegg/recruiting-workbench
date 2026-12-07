@@ -33,9 +33,14 @@ Claude Desktop、Codex App、WorkBuddy 默认使用同一网页。先读取 [`re
 - 点击姓名先看面试与跟进：直接显示已核实关联面试档案中的当前状态、排期、结论与下一步，保留来源；不从 brief 或同名文件猜进度，不按日期自动认定面试完成。返回名单保留岗位、阶段和任务选择。工作区内 Markdown、TXT 可安全阅读；PDF、PNG/JPG 可独立打开或下载；DOC/DOCX/RTF 提供原件下载，不要求内嵌预览或转换。外链、工作区外、可执行或不支持的文件明确标不可读。已确认归属的外部材料先用本地归档入口复制到工作区，保留来源和原文件，不能仅把外部缓存路径写进台账。
 - 台账简历路径按单个完整值解析，不拆分说明文字或猜附件。同名档案仅在姓名完整、全局唯一、姓名字段或标题一致、岗位精确匹配时自动关联；先核完整岗位名；完整值属于其他正式岗位或别名时绝不剥括号，只有未知尾注才可剥后精确核对。匹配档案的相对链接以档案目录解析。歧义可用 `_shared/recruit-board.files.json` 精确指定，格式见[配置参考](references/configuration.md#明确关联候选资料)；不扫描整个工作区找同名附件。
 - 岗位旁“管理”可调整当前标准表中已配置岗位的状态，限在招、已下架、已关闭、暂停、待核；另列台账待归并名称及已有别名，可明确归到正式岗位、修正或取消归并，保留原人岗身份。状态保存更新 `CONTEXT.md` 的一个单元格，归并保存 `_shared/recruit-board.config.json`；保留其他配置并自动备份，不修改招聘平台岗位。取消不写入，版本冲突时重新读取后再保存。
+- 岗位视图内置**批量导入 JD**与**多岗位目录筛选**：
+  - 点击「批量导入 JD」可拖拽或多选 `.docx`、`.pdf`、`.md`、`.txt`（单批最多 50 份，单文件 ≤ 10MB），经 `POST /api/roles/batch-import/preview` 解析预览、展示加密/扫描件 PDF 告警与冲突策略（`skip` / `overwrite` / `rename`），支持逐项勾选与字段微调后经 `POST /api/roles/batch-import/commit` 原子落盘至 `01-jd/<slug>.md` 并复用 `roles.mjs upsert` 同步 `CONTEXT.md`（不引入双事实源）。
+  - 多岗位目录（`GET /api/roles/catalog`、`GET /api/roles/jd`）从 `CONTEXT.md` 与 `01-jd/` 实时聚合城市、薪资、年限、学历、技能标签与候选人数，支持跨 JD 正文关键词搜索、按状态/优先级/城市/薪资/技能筛选与多种排序，点击岗位可联动人选阶段漏斗或在抽屉阅读对外 JD 详情。
 - `scripts/actions.mjs` 保留为共享 CLI，与网页共用资料解析和岗位写入；成功输出 JSON 数据，失败输出 JSON 错误并返回非零。`candidate`／`document`／`open-document` 只接原候选 ID 和资源 ID，`role-info` 读取版本，`role-set` 必须携带 revision。不能把任意路径或 shell 命令作为接口参数。
 - 配套工作区确定性 CLI 位于 `skills/recruit-board/scripts/`，供日常工作流与维护使用：
   - `roles.mjs`（`list` / `set-status` / `upsert`）：维护 7 列岗位表、`role_id`、纯状态枚举与 `最近变更`，并自动追加 `docs/CHANGELOG.md`。
+  - `jd-import.mjs`（`preview` / `import`）：批量解析 `.docx`/`.pdf`/`.md`/`.txt`（支持 `--dir`、`--recursive`、`--file`/`--files`、`--dry-run` 与 `--conflict skip|overwrite|rename`），写入 `01-jd/` 并同步 `CONTEXT.md`。
+  - `jd-catalog.mjs`（`list` / `show`）：多维筛选与检索工作区全部岗位（关键词/状态/优先级/城市/薪资/技能/排序）并查看单岗 JD 详情。
   - `ledger.mjs`（`statuses` / `lookup` / `upsert`）：查询与写入 `02-sourcing/dedup-ledger.csv`，保留 9 列结构与原 `rawRole` 以维持 `candidateId` 稳定，自动跨别名查重，并拦截覆盖 `ended`/`joined` 终态（退出码 `3`，除非传 `--force-update`）。
   - `role-context.mjs`：按 `role_id` 或岗位名提取单岗上下文包（遇到旧版长关键词表时默认截断至最近 2 轮）。
   - `workspace.mjs`（`validate` / `migrate --dry-run` / `migrate`）：校验工作区契约与体积边界，并幂等升级旧工作区。

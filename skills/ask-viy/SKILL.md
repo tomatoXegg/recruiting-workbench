@@ -50,6 +50,9 @@ description: 这套招聘工具的总目录。不知道下一步该干什么、�
 - **想看工作区任务进展 / 最近处理了谁 / 各岗位候选阶段人数**
   → 招聘看板（`recruit-board`），见 [`看板指引`](../recruit-board/SKILL.md)。Claude Desktop、Codex App、WorkBuddy 默认用同一网页；六个执行工作流按 [`网页开工约定`](../recruit-board/references/hosts.md) 默认记录真实步骤、尽早打开或复用页面并交付本轮链接。所有 Agent 共用网页，宿主没有打开工具就给明确本机链接；旧原生入口的停用与升级见同一宿主指引。查看只读本地数据，不为读状态联系招聘平台；此目录只路由，不 start，进度由实际执行入口记录。
 
+- **手头已有很多现成岗位 JD（Word / PDF / Markdown / TXT），想一次性导入并筛选管理**
+  → 批量导入 JD（[`招聘看板`](../recruit-board/SKILL.md) 或 `jd-import.mjs`）：可在看板「岗位与人选 → 批量导入 JD」拖拽多份文件预览微调后一键建档，或让 AI 运行 `jd-import.mjs` 读取整个文件夹，自动写入 `01-jd/` 与 `CONTEXT.md`（默认标 `待梳理`）；之后可在看板多岗位目录按城市/薪资/状态/技能筛选检索，挑出重点岗位再走 `recruit-grill` 补齐对内寻源档案。
+
 - **新开了岗位**
   → 先梳理（`recruit-grill`），再进每日流水线。没梳理过的岗位，流水线会拒绝开工。
 

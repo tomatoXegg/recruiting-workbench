@@ -10,6 +10,15 @@ description: >
 
 把用人需求从「我要一个厉害的 XX」梳理成**可执行的初筛标准**。一次只梳理一个岗位，用尽量少的往返把关键取舍定清楚。
 
+> **手头已有多份现成 JD（`.docx` / `.pdf` / `.md` / `.txt`）？** 先用批量导入建档，再逐岗深挖：
+> ```bash
+> # 1. 预检预览（dry-run）：查看解析字段、加密/扫描件告警与同名冲突
+> node skills/recruit-board/scripts/jd-import.mjs preview --workspace "<workspace>" --dir "<jd文件夹>" --conflict skip
+> # 2. 确认落盘：写入 01-jd/<slug>.md 并通过 roles.mjs upsert 同步 CONTEXT.md（默认状态「待梳理」）
+> node skills/recruit-board/scripts/jd-import.mjs import --workspace "<workspace>" --dir "<jd文件夹>" --conflict skip
+> ```
+> 也可直接在招聘看板「岗位与人选 → 批量导入 JD」拖拽多份文件预览微调后导入。批量导入的岗位默认标记为 `待梳理`，不误触发每日寻源；确定要主攻某个岗位时，再单开本流程补齐 `01-jd/_internal/<slug>.md` 并切为 `在招`。
+
 网页开工（默认）：确认用户招聘工作区后，按 [`../recruit-board/references/hosts.md`](../recruit-board/references/hosts.md) 统一接入；脚本可用时为 `grill` 先 start、保存 run id 并进入真实步骤，尽早确认服务并打开或复用网页，同时交付本轮链接。步骤、降级和记录命令遵循 [`共享进度协议`](../recruit-board/references/progress.md)；访谈等待用户回答时在 interview 记 `wait`，恢复后记 `step`，不把未确认标准当作已完成。
 
 按 [`跨轮事项与重点`](../recruit-board/references/decisions.md) 读取该岗位既有未决问题，复用稳定事项，避免下一轮重新提同一个决定。需要跨轮保留的标准选择登记为岗位事项，不伪造候选人收据；用户答复后记录决定，实际更新 CONTEXT／JD／对内笔记后再记资料同步完成。有价值的已确认结论及时记 `highlight`；新事项与重点用 `context.scope:role` 和已核实的 `role` 明确岗位，`details` 按需保留最多 8 项核实短文本，不将未确认建议写成既成变化；旧格式仍可读。结束 run 前写 `summary`；未确认的标准不能作为事实生效。
