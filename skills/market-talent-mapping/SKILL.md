@@ -1,7 +1,8 @@
 ---
 name: market-talent-mapping
 description: >
-  基于 Boss 直聘 + 猎聘实时人才数据，对某在招岗位做市场人才盘点，转成可执行招聘打法，
+  基于 Boss 直聘 + 猎聘（及可选 51job 网才 B 端 ehire / 智联企业 B 端 zhaopin-hr）实时人才数据，
+  对某在招岗位做市场人才盘点，转成可执行招聘打法，
   产出本地 markdown 报告（可选飞书云文档 + HTML 版）。当用户要盘点/调研某岗市场人才、
   做人才 mapping、看某岗目标公司有谁、某岗薪资/学历/年限市场对标、判断某岗好不好招时使用；
   只要意图是摸清某岗市场人才结构并转成招聘决策就触发，不必出现"mapping"字样。
@@ -10,7 +11,7 @@ description: >
 
 # 市场人才盘点与招聘打法
 
-把 Boss 直聘 + 猎聘的实时求职人才数据，调研分析成一份**能指导招聘实践**的报告：讲清某岗市场真实情况（供给/薪资/学历/年限/命脉/地域），给出可直接执行的招聘动作。
+把 Boss 直聘 + 猎聘（以及可选接入的 51job 网才 B 端 `opencli ehire` + 智联企业 B 端 `opencli zhaopin-hr`）的实时求职人才数据，调研分析成一份**能指导招聘实践**的报告：讲清某岗市场真实情况（供给/薪资/学历/年限/命脉/地域），给出可直接执行的招聘动作。
 
 产出：**本地 markdown（事实源，必出）**；有 lark-cli 再出飞书云文档（给老板/可脱敏喂猎头）；需要可扫读版再出 HTML。
 
@@ -20,7 +21,7 @@ description: >
 
 按 [`跨轮事项与重点`](../recruit-board/references/decisions.md) 开工先读已有岗位事项；需要用户决定的地域、标准或渠道调整登记为岗位事项，避免伪造人选收据。有依据的市场结论及时记 `highlight`；新岗位事项和重点用 `context.scope:role` 与已核实的 `role`，代表人选的独立事件用 candidate context 与姓名＋原岗位的 `candidateId`，不拿一个人代表整岗样本。`details` 只放适用且已核实的短文本，最多 8 项；旧格式仍可读。结束 run 前写 `summary`；用户确认打法后，标准资料实际同步才记完成。盘点和待执行记录都不授予联系候选人的权限。
 
-这是**编排文档**：渠道命令细节走 `boss help` / `liepin help` 与 [`references/channels-and-analysis.md`](references/channels-and-analysis.md)。本文档管顺序、判断、数据可信度、报告结构与安全。
+这是**编排文档**：渠道命令细节走 `boss help` / `liepin help` / `opencli ehire -h` / `opencli zhaopin-hr -h` 与 [`references/channels-and-analysis.md`](references/channels-and-analysis.md)。本文档管顺序、判断、数据可信度、报告结构与安全。
 
 ## 铁律：渐进读取事实源，再动手
 
@@ -47,6 +48,7 @@ description: >
 - **Boss 人才库全国搜索（不限职位）= 目标公司直挖主力，本流程最核心工具。** 详见 channels-and-analysis.md。用岗位关键词搜，一次出一批在职目标公司候选，带公司/年龄/薪资/城市/院校/经历。⚠️ **先确认搜索页岗位下拉是「不限职位」**（否则会被锁在某岗类里搜出错岗的人——踩过坑）。
 - **猎聘全国搜索**（`liepin search --json`）：字段最全（薪资/学历/年龄/公司/学校/年限/resume_id）、名字不打码，**主要用来看分布统计**。相关度较松、有噪声，按 current_title 关联度过滤。
 - **Boss 按岗 recommend**：办公城市本地池（不打码），用来画"可直招层"。
+- **可选扩展通道（`opencli ehire` / `opencli zhaopin-hr`，仅 B 端有头 Chrome）**：适用于制造/硬件/传统行业/区域蓝白领等 Boss+猎聘覆盖偏薄的岗位。使用 `opencli ehire search "<关键词>" --format json` 与 `opencli zhaopin-hr search "<关键词>" --format json` 补充样本（严禁调用 C 端 `opencli 51job`；注意 51job 单 Tab 降频 4–10s 抖动、智联 `Strategy.INTERCEPT` 3–8s 抖动）。
 - 每岗跑 2-3 个关键词（从关键词迭代表取）；**多次调用间要 sleep 3-4s**，否则会返回空。原始 JSON/文本落 `runtime/mapping/`，离线统计。
 - **完成判据**：每岗三渠道（Boss 全国搜 + 猎聘分布 + Boss recommend）都跑过，目标公司命中入 mapping CSV，猎聘分布样本每岗 ≥20；漏一个渠道=没做完。
 
@@ -54,6 +56,7 @@ description: >
 挑各岗命脉强 + 薪资/背景有代表性的样本，**开在线简历看真实履历**：
 - 猎聘：`liepin resume <rid>`（无查看限，深挖主力）。
 - Boss：`boss preview <姓名>`（须先重载该岗搜索加载列表；**每日查看限次，省着用**）。
+- 51job 网才 / 智联企业端（如本轮纳入样本）：`opencli ehire resume <candidateId>` / `opencli zhaopin-hr resume <candidateId>`（**仅看免费脱敏在线简历，物理隔离扣点下载/查看联系方式接口**，绝不在调研期消耗任何下载点数或智联币）。
 - **深挖是本流程的灵魂**——"列表一行"是线索，**主体履历才是真相**。开简历后反复照出的假信号：**短任期贴金**（名企只干 1-2 个月）、**方向漂移**（想转岗/期望岗与现岗不符）、年龄超线、方向错位。判断以简历主体履历为准，公司名气只作线索。
 - **完成判据**：每岗 5-8 份代表简历都开过、命脉判断落进名单表（强/中评级），"列表看着对但简历不对"的已剔除。
 

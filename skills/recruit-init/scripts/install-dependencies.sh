@@ -3,20 +3,32 @@ set -eu
 
 BOSS_CLI_SOURCE=${BOSS_CLI_SOURCE:-@viyzhu/boss-cli-fork@0.8.10}
 LIEPIN_CLI_SOURCE=${LIEPIN_CLI_SOURCE:-@viyzhu/liepin-cli}
+OPENCLI_SOURCE=${OPENCLI_SOURCE:-@jackwener/opencli}
 PROFILE_BLOCK_START='# >>> recruiting-copilot npm global bin >>>'
 PROFILE_BLOCK_END='# <<< recruiting-copilot npm global bin <<<'
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 CHECK_ONLY=0
+WITH_OPENCLI=${INSTALL_OPENCLI:-0}
+SYNC_OPENCLI_ADAPTERS=0
 
 usage() {
   cat <<'EOF'
-Usage: install-dependencies.sh [--check-only]
+Usage: install-dependencies.sh [--check-only] [--with-opencli] [--sync-opencli-adapters]
 
 Installs recruiting-copilot's Boss and Liepin CLIs. On macOS and other
 Unix-like systems, it also repairs the npm global executable PATH when needed.
 
+Optional flags:
+  --check-only             Print environment diagnostics without installing anything
+  --with-opencli           Also install @jackwener/opencli (if missing) and sync B-side
+                           ehire (ehire.51job.com) & zhaopin-hr (rd6.zhaopin.com) adapters
+  --sync-opencli-adapters  Only sync B-side OpenCLI adapters to ~/.opencli/clis/
+
 Environment overrides:
   BOSS_CLI_SOURCE    npm install source for Boss CLI
   LIEPIN_CLI_SOURCE  npm install source for Liepin CLI
+  OPENCLI_SOURCE     npm install source for OpenCLI (used with --with-opencli)
+  OPENCLI_HOME       target OpenCLI home directory (default: $HOME/.opencli)
 EOF
 }
 
@@ -28,6 +40,8 @@ die() {
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --check-only) CHECK_ONLY=1 ;;
+    --with-opencli) WITH_OPENCLI=1 ;;
+    --sync-opencli-adapters) SYNC_OPENCLI_ADAPTERS=1 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
@@ -109,7 +123,17 @@ if ! path_contains "$npm_bin"; then
 fi
 
 if [ "$CHECK_ONLY" -eq 1 ]; then
+  if command -v opencli >/dev/null 2>&1; then
+    printf 'OpenCLI (optional, for ehire/zhaopin-hr): found (%s)\n' "$(command -v opencli)"
+  else
+    printf 'OpenCLI (optional, for ehire/zhaopin-hr): not installed (install with --with-opencli)\n'
+  fi
   printf 'Check only: no packages were installed.\n'
+  exit 0
+fi
+
+if [ "$SYNC_OPENCLI_ADAPTERS" -eq 1 ] && [ "$WITH_OPENCLI" -eq 0 ]; then
+  node "$SCRIPT_DIR/sync-opencli-adapters.mjs"
   exit 0
 fi
 
@@ -160,4 +184,15 @@ liepin_executable=$npm_bin/liepin
 
 printf 'Boss CLI ready: %s\n' "$boss_executable"
 printf 'Liepin CLI ready: %s\n' "$liepin_executable"
+
+if [ "$WITH_OPENCLI" -eq 1 ]; then
+  if ! command -v opencli >/dev/null 2>&1 && [ ! -x "$npm_bin/opencli" ]; then
+    printf 'Installing OpenCLI (%s)...\n' "$OPENCLI_SOURCE"
+    npm install -g "$OPENCLI_SOURCE"
+  fi
+  printf 'Syncing OpenCLI B-side adapters (ehire, zhaopin-hr)...\n'
+  node "$SCRIPT_DIR/sync-opencli-adapters.mjs"
+  printf 'Next (OpenCLI B-side): run "opencli doctor", connect Chrome Browser Bridge, and log into ehire.51job.com / rd6.zhaopin.com.\n'
+fi
+
 printf 'Next: run "boss login" and "liepin login" once in a new terminal.\n'

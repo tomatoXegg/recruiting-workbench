@@ -14,9 +14,28 @@ import {
 
 const MAX_INTERNAL_BYTES = 20 * 1024;
 const CARD_HEADING_RE = /^##\s+(?:当前搜索词卡片|关键词迭代表|搜索词迭代表)\s*$/;
+const FORBIDDEN_C_SIDE_CHANNEL_TOKENS = new Set(['51job', 'we.51job.com', 'zhaopin', 'sou.zhaopin.com']);
 
 const kwError = (code, message, status = 400, exitCode = 1) =>
   Object.assign(new Error(message), { code, status, exitCode });
+
+export function normalizeChannelSpec(raw) {
+  const cleaned = sanitizeCell(raw);
+  if (!cleaned) return 'boss+liepin';
+  const parts = cleaned.split(/[+,，、/]+/).map(s => s.trim()).filter(Boolean);
+  for (const part of parts) {
+    const lower = part.toLowerCase();
+    if (FORBIDDEN_C_SIDE_CHANNEL_TOKENS.has(lower)) {
+      throw kwError(
+        'KEYWORDS_CHANNEL_FORBIDDEN',
+        `禁止使用 C 端渠道名「${part}」：请改用 B 端渠道名 ehire（ehire.51job.com）或 zhaopin-hr（rd6.zhaopin.com）`,
+        400,
+        2
+      );
+    }
+  }
+  return cleaned;
+}
 
 function sanitizeCell(value) {
   return String(value ?? '').replace(/[\r\n]+/g, ' ').replaceAll('|', '｜').trim();
@@ -130,7 +149,7 @@ export async function backfillKeywords({
   const dateStamp = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date.trim())
     ? date.trim()
     : new Date().toISOString().slice(0, 10);
-  const channelStr = sanitizeCell(channel) || 'boss+liepin';
+  const channelStr = normalizeChannelSpec(channel);
 
   const execute = async () => {
     const ctxRes = await readSafeWorkspaceFile(root, 'CONTEXT.md', { label: 'CONTEXT.md', decode: true });
@@ -230,6 +249,7 @@ export async function backfillKeywords({
       role: targetRow.name,
       date: dateStamp,
       round: roundStr,
+      channel: channelStr,
       internalPath: targetRow.internalPath,
       internalBytes: nextInternalBytes.length,
       logPath: logRelPath,

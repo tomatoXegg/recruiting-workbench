@@ -34,9 +34,9 @@
 - **状态**：**只能填标准枚举值**，严禁把原因、日期或说明塞进状态格：
   `未初筛 / 待初筛 / 初筛通过 / 初筛不合适 / 观望 / 已打招呼 / 已回复 / 待确认 / 已约谈 / 面试中 / offer / 已发offer / 已接受offer / 入职 / 已入职 / 已拒 / 已排除`。
   打了招呼 = `已打招呼`；仅记录待用户确认 = `待确认`；命中硬规则 = `初筛不合适` 或 `已排除`（原因写进 `--note` / `备注`，**不自动点平台"不合适"**）。
-- **来源轮次**：`YYYYMMDD` + 渠道入口，如 `20260709boss推荐` / `20260709boss搜索` / `20260709liepin`。
+- **来源轮次**：`YYYYMMDD` + 渠道入口，如 `20260709boss推荐` / `20260709boss搜索` / `20260709liepin` / `20260709ehire` / `20260709zhaopin-hr` / `2026070951job邮件` / `20260709智联邮件`。
 - **简历路径**：下了简历才填工作区内的相对路径；没下留空。已核实属于候选人的外部文件或平台缓存截图，用 `recruit-board/scripts/materials.mjs` 的 `importCandidateMaterial` 复制归档到 `runtime/resumes/local/`，保留来源与 hash，再写归档路径并明确关联原人岗 ID；不留外部缓存路径，不把日志或沟通记录冒充原始简历。
-- **备注**：技能摘要 + 关键判断 + **猎聘写 `rid=<resume_id>`**（对应 `--note` 参数）。
+- **备注**：技能摘要 + 关键判断 + 平台 ID 锚点（**猎聘写 `rid=<resume_id>`，51job 网才写 `eid=<candidateId>`，智联企业端写 `zpid=<candidateId>`**，对应 `--note` 参数）。
 
 补录后可通过 `ledger.mjs lookup` 或 `actions.mjs workspace-overview` 核验条数与状态分布。
 
@@ -67,7 +67,7 @@ node skills/recruit-board/scripts/keywords.mjs backfill \
   --workspace "<workspace>" \
   --role "<role_id或岗位名>" \
   --round "R1" \
-  --channel "boss+liepin" \
+  --channel "boss+liepin" \  # 支持按需组合 ehire / zhaopin-hr（如 boss+liepin+ehire+zhaopin-hr）；禁止填 C 端名 51job / zhaopin
   --valid "<有效词1,有效词2>" \
   [--invalid "<无效词>"] \
   [--positive "<积极信号>"] \

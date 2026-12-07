@@ -203,10 +203,32 @@ test_check_only_does_not_install_or_edit_profile() {
   trap 'rm -rf "$sandbox"' EXIT HUP INT TERM
   make_fake_tools "$sandbox"
 
-  run_installer "$sandbox" --check-only >/dev/null
+  run_installer "$sandbox" --check-only >"$sandbox/check.log"
 
   [ ! -e "$sandbox/npm.log" ] || fail 'check-only invoked npm install'
   [ ! -e "$sandbox/home/.zprofile" ] || fail 'check-only edited the shell profile'
+  grep -F 'OpenCLI (optional, for ehire/zhaopin-hr):' "$sandbox/check.log" >/dev/null ||
+    fail 'check-only did not report optional OpenCLI status'
+}
+
+test_sync_opencli_adapters_only_syncs_b_side_without_npm() {
+  sandbox=$(mktemp -d)
+  trap 'rm -rf "$sandbox"' EXIT HUP INT TERM
+  make_fake_tools "$sandbox"
+
+  OPENCLI_HOME="$sandbox/opencli-home" \
+    HOME="$sandbox/home" \
+    SHELL=/bin/zsh \
+    PATH="$sandbox/npm-prefix/bin:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+    FAKE_NPM_PREFIX="$sandbox/npm-prefix" \
+    FAKE_NPM_LOG="$sandbox/npm.log" \
+    FAKE_GIT_LOG="$sandbox/git.log" \
+      sh "$INSTALLER" --sync-opencli-adapters >/dev/null
+
+  [ ! -e "$sandbox/npm.log" ] || fail 'sync-opencli-adapters invoked npm install'
+  [ -f "$sandbox/opencli-home/clis/ehire/resume.js" ] || fail 'sync-opencli-adapters missing ehire/resume.js'
+  [ -f "$sandbox/opencli-home/clis/zhaopin-hr/search.js" ] || fail 'sync-opencli-adapters missing zhaopin-hr/search.js'
+  [ ! -e "$sandbox/opencli-home/clis/51job" ] || fail 'sync-opencli-adapters must not touch C-side 51job'
 }
 
 test_node_20_is_rejected_before_installing_or_editing_profile() {
@@ -244,4 +266,5 @@ test_existing_path_leaves_profile_unchanged
 test_boss_source_defaults_to_fork_and_can_be_overridden
 test_git_override_builds_fork_without_preemptively_removing_existing_boss
 test_check_only_does_not_install_or_edit_profile
+test_sync_opencli_adapters_only_syncs_b_side_without_npm
 printf 'PASS: install-dependencies\n'

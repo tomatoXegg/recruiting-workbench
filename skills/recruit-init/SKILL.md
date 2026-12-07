@@ -41,9 +41,21 @@ sh skills/recruit-init/scripts/install-dependencies.sh
 3. `liepin --version` —— 猎聘 CLI。没有 → 重跑同一安装脚本，不另外维护第二条安装路径。
 4. 本机装有 Chrome 或 Edge（两个 CLI 都靠它驱动真实浏览器）。
 5. **可选**：`lark-cli --version` —— 有且已配置飞书应用凭证 → 日报出飞书云文档、
-   约面试可直接建日历日程，也可从飞书邮箱收取简历；没有 → 明确告知用户
+   约面试可直接建日历日程，也可从飞书邮箱收取 BOSS/猎聘/51job/智联简历；没有 → 明确告知用户
    "日报将输出本地 Markdown 到 runtime/reports/，约面试提供手动建会清单，邮箱简历需本地提供；
    寻源、本地简历 review 和台账功能不受影响"。**不要求用户必须装。**
+6. **可选（51job 网才 B 端 / 智联企业 B 端）**：`opencli --version` 与 `opencli doctor` —— 若需接入
+   前程无忧网才 B 端（`ehire`，`ehire.51job.com`）与智联招聘企业 B 端（`zhaopin-hr`，`rd6.zhaopin.com`），
+   可运行：
+   ```bash
+   # 安装（如未装）并同步 B 端自定义 adapter 到 ~/.opencli/clis/
+   sh skills/recruit-init/scripts/install-dependencies.sh --with-opencli
+   # 若本机已装 opencli，只需同步 B 端 adapter：
+   node skills/recruit-init/scripts/sync-opencli-adapters.mjs
+   ```
+   然后运行 `opencli doctor` 确认 Daemon 与 Chrome Browser Bridge 扩展已连接（必须使用真实有头 Chrome，
+   严禁无头模式、严禁复用 OpenCLI 内置 C 端 `51job`），并在 Chrome 手动登录 `https://ehire.51job.com`
+   与 `https://rd6.zhaopin.com`。未装或未连接 Browser Bridge 不阻塞建工作区，可先走飞书邮箱被动投递收取。
 
 在 macOS 上，如果 npm 全局命令目录原本不在 `PATH`，脚本会用可重复执行的配置块
 更新当前 shell 的配置文件（zsh 为 `~/.zprofile`，bash 为 `~/.bash_profile`）：

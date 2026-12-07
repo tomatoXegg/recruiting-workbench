@@ -1,0 +1,54 @@
+{
+  "site": "ehire",
+  "domain": "ehire.51job.com",
+  "status": "pending_live_capture",
+  "verified_at": null,
+  "forbidden_c_side_hosts": [
+    "we.51job.com",
+    "search.51job.com",
+    "jobs.51job.com",
+    "www.51job.com"
+  ],
+  "forbidden_credit_patterns": [
+    "download",
+    "buy-resume",
+    "deduct",
+    "unlock",
+    "get-phone",
+    "view-contact",
+    "export-resume",
+    "pay"
+  ],
+  "endpoints": {
+    "joblist": {
+      "url": "https://ehire.51job.com/Jobs/JobSearchPost.aspx",
+      "method": "GET",
+      "verified_at": null,
+      "notes": "Seed entry URL; capture exact XHR endpoint via `opencli browser analyze` after headful Chrome login."
+    },
+    "inbox": {
+      "url": "https://ehire.51job.com/InboxResume/InboxRecentEngine.aspx",
+      "method": "GET",
+      "verified_at": null,
+      "notes": "Seed entry URL; read-only inbox deliveries / unread messages."
+    },
+    "search": {
+      "url": "https://ehire.51job.com/Candidate/SearchResumeIndexNew.aspx",
+      "method": "GET",
+      "verified_at": null,
+      "notes": "Seed entry URL; reuse single persistent tab to reduce Alibaba Cloud WAF slider triggers."
+    },
+    "resume": {
+      "url": "https://ehire.51job.com/Candidate/ResumeView.aspx",
+      "method": "GET",
+      "verified_at": null,
+      "notes": "Free desensitized online resume preview only; physically isolated from download/contact APIs."
+    },
+    "chatmsg": {
+      "url": "https://ehire.51job.com/Chat/Index",
+      "method": "GET",
+      "verified_at": null,
+      "notes": "Read-back endpoint for daily-gate.mjs commit-greet --verified-session."
+    }
+  }
+}
