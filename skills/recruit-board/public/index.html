@@ -153,7 +153,7 @@
         </section>
         <div id="role-blocks" class="board-group-body layout-group" data-layout-group="roles">
         <section id="role-scope" class="board-subsection layout-item" data-layout-item="role-scope" aria-labelledby="role-scope-heading">
-          <div class="subsection-heading"><h3 id="role-scope-heading" class="heading-label"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg><span>岗位范围</span></h3><button id="manage-roles" class="text-button manage-roles" type="button" aria-expanded="false" aria-controls="role-manager"><span>管理岗位</span><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6"/></svg></button></div>
+          <div class="subsection-heading"><h3 id="role-scope-heading" class="heading-label"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg><span>岗位范围</span></h3><div class="role-heading-actions"><button id="open-batch-jd-import" class="secondary-button batch-jd-trigger" type="button" aria-haspopup="dialog" aria-controls="batch-jd-modal"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><span>批量导入 JD</span></button><button id="manage-roles" class="text-button manage-roles" type="button" aria-expanded="false" aria-controls="role-manager"><span>管理岗位</span><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6"/></svg></button></div></div>
         <div id="role-scope-tools" class="role-scope-tools">
           <div class="role-scope-row">
             <div id="role-scopes" class="role-tabs" role="group" aria-label="岗位范围"></div>
@@ -205,6 +205,46 @@
           <p class="muted">将台账旧名称关联到正式岗位，沿用其状态；原台账记录保留。</p>
           <ul id="role-alias-list" class="document-list"></ul>
           <p id="role-alias-result" role="status" aria-live="polite"></p>
+        </section>
+        <section id="role-catalog-panel" class="role-catalog-panel" aria-labelledby="role-catalog-heading">
+          <div class="role-catalog-header">
+            <div class="role-catalog-title-wrap">
+              <h4 id="role-catalog-heading">岗位目录与多维筛选</h4>
+              <span id="catalog-count" class="count-badge">0</span>
+            </div>
+            <div class="role-catalog-header-actions">
+              <button id="catalog-refresh" class="text-button" type="button">刷新目录</button>
+              <button id="catalog-reset" class="text-button" type="button" hidden>重置筛选</button>
+            </div>
+          </div>
+          <div class="role-catalog-filters" role="group" aria-label="多岗位筛选条件">
+            <div class="catalog-search-wrap">
+              <label class="sr-only" for="catalog-query">搜索岗位名、城市、薪资、技能或 JD 内容</label>
+              <input id="catalog-query" class="search-input" type="search" placeholder="搜索岗位名、城市、薪资、技能或 JD 内容…" autocomplete="off">
+            </div>
+            <label class="catalog-filter-field"><span class="sr-only">状态</span><select id="catalog-status" aria-label="按状态筛选岗位"><option value="all">全部状态</option></select></label>
+            <label class="catalog-filter-field"><span class="sr-only">优先级</span><select id="catalog-priority" aria-label="按优先级筛选岗位"><option value="all">全部优先级</option></select></label>
+            <label class="catalog-filter-field"><span class="sr-only">城市</span><select id="catalog-city" aria-label="按城市筛选岗位"><option value="all">全部城市</option></select></label>
+            <label class="catalog-filter-field"><span class="sr-only">薪资</span><select id="catalog-salary" aria-label="按薪资筛选岗位">
+              <option value="">薪资不限</option>
+              <option value="15">15K 及以上</option>
+              <option value="25">25K 及以上</option>
+              <option value="35">35K 及以上</option>
+              <option value="50">50K 及以上</option>
+            </select></label>
+            <label class="catalog-filter-field"><span class="sr-only">排序</span><select id="catalog-sort" aria-label="岗位排序方式">
+              <option value="default">默认排序（在招与优先级）</option>
+              <option value="candidates_desc">候选人从多到少</option>
+              <option value="salary_desc">薪资从高到低</option>
+              <option value="salary_asc">薪资从低到高</option>
+              <option value="recent">最近变更优先</option>
+              <option value="name_asc">岗位名称排序</option>
+            </select></label>
+          </div>
+          <div id="catalog-skills" class="catalog-skill-chips" role="group" aria-label="按技能标签筛选" hidden></div>
+          <p id="catalog-status-note" class="scope-note" role="status" aria-live="polite" hidden></p>
+          <ul id="role-catalog-list" class="role-catalog-list" aria-label="多岗位目录列表"></ul>
+          <button id="catalog-show-more" class="text-button" type="button" hidden>显示更多岗位</button>
         </section>
         </section>
         <div id="candidate-stages-block" class="board-subsection disclosure-block layout-item" data-layout-item="candidate-stages">
@@ -376,6 +416,7 @@
         <ul id="following-list" class="following-list"></ul>
         <button id="finish-following" class="primary-button" type="button">完成</button>
       </section>
+      <section id="drawer-role-jd" class="drawer-role-jd" aria-label="岗位 JD 详情" hidden></section>
     </div>
     <footer id="workspace-drawer-footer" class="workspace-drawer-footer">资料与关注来自当前工作区。</footer>
   </dialog>
@@ -395,6 +436,74 @@
       <span><kbd>Enter</kbd> 打开</span>
       <span><kbd>Esc</kbd> 关闭</span>
     </footer>
+  </dialog>
+  <div id="batch-jd-backdrop" class="batch-jd-backdrop" hidden></div>
+  <dialog id="batch-jd-modal" class="batch-jd-modal" aria-labelledby="batch-jd-title" aria-modal="true" tabindex="-1">
+    <header class="batch-jd-header">
+      <div>
+        <h2 id="batch-jd-title" tabindex="-1">批量导入岗位 JD</h2>
+        <p class="muted">支持多选或拖拽 .docx、.pdf、.md、.txt 文件，自动解析建档至 01-jd/ 与 CONTEXT.md</p>
+      </div>
+      <button id="batch-jd-close" class="icon-button" type="button" aria-label="关闭批量导入" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </header>
+    <div class="batch-jd-body">
+      <p id="batch-jd-status" class="batch-jd-status" role="status" aria-live="polite" hidden></p>
+      <section id="batch-jd-upload-area" class="batch-jd-section" aria-label="上传与导入设置">
+        <div id="batch-jd-dropzone" class="batch-jd-dropzone" tabindex="0" role="button" aria-label="点击或拖拽多份 JD 文件到此处">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <p class="batch-jd-dropzone-title">拖拽多份岗位 JD 到此处，或点击选择文件</p>
+          <p class="muted">支持 Word (.docx)、PDF (.pdf)、Markdown (.md)、纯文本 (.txt)，单批最多 50 份，单文件 ≤ 10MB</p>
+          <input id="batch-jd-file-input" type="file" multiple accept=".docx,.pdf,.md,.txt" hidden>
+          <button id="batch-jd-pick-files" class="secondary-button" type="button">选择文件</button>
+        </div>
+        <ul id="batch-jd-selected-files" class="batch-jd-selected-files" aria-label="待解析文件列表" hidden></ul>
+        <div class="batch-jd-options">
+          <label><span>默认岗位状态</span><select id="batch-jd-default-status">
+            <option value="待梳理" selected>待梳理（推荐，待后续补齐对内标准）</option>
+            <option value="在招">在招</option>
+            <option value="暂停">暂停</option>
+            <option value="待核">待核</option>
+          </select></label>
+          <label><span>默认优先级</span><select id="batch-jd-default-priority">
+            <option value="常规" selected>常规</option>
+            <option value="最高">最高</option>
+            <option value="急岗">急岗</option>
+            <option value="低">低</option>
+          </select></label>
+          <label><span>同名冲突策略</span><select id="batch-jd-conflict-strategy">
+            <option value="skip" selected>跳过已有岗位（安全默认）</option>
+            <option value="overwrite">覆盖已有 JD 并更新岗位表</option>
+            <option value="rename">自动重命名并新建岗位</option>
+          </select></label>
+        </div>
+        <div class="batch-jd-actions">
+          <button id="batch-jd-clear-files" class="text-button" type="button" hidden>清空已选</button>
+          <button id="batch-jd-parse-btn" class="primary-button" type="button" disabled>解析并预览</button>
+        </div>
+      </section>
+      <section id="batch-jd-preview-area" class="batch-jd-section" aria-label="解析预览与字段微调" hidden>
+        <div class="batch-jd-preview-toolbar">
+          <p id="batch-jd-preview-summary" class="batch-jd-preview-summary" role="status"></p>
+          <div class="batch-jd-preview-controls">
+            <button id="batch-jd-select-all" class="text-button" type="button">全选可导入</button>
+            <button id="batch-jd-deselect-all" class="text-button" type="button">取消全选</button>
+          </div>
+        </div>
+        <ul id="batch-jd-preview-list" class="batch-jd-preview-list" aria-label="解析预览列表"></ul>
+        <div class="batch-jd-actions">
+          <button id="batch-jd-back-btn" class="text-button" type="button">返回重选文件</button>
+          <button id="batch-jd-commit-btn" class="primary-button" type="button">确认导入选中岗位</button>
+        </div>
+      </section>
+      <section id="batch-jd-report-area" class="batch-jd-section" aria-label="批量导入结果报告" hidden>
+        <p id="batch-jd-report-summary" class="batch-jd-report-summary" role="status"></p>
+        <ul id="batch-jd-report-list" class="batch-jd-report-list" aria-label="导入结果明细"></ul>
+        <div class="batch-jd-actions">
+          <button id="batch-jd-again-btn" class="secondary-button" type="button">继续导入更多</button>
+          <button id="batch-jd-done-btn" class="primary-button" type="button">完成并查看岗位</button>
+        </div>
+      </section>
+    </div>
   </dialog>
   <template id="stage-template">
     <button class="stage-button" type="button" aria-expanded="false" aria-controls="candidate-detail">
