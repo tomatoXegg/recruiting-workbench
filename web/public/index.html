@@ -42,6 +42,7 @@
         <div class="nav-group-label" style="margin-top:14px;">标准与连接（低频配置）</div>
         <button class="nav-item" data-page="roles">
           <span>⚙ 岗位标准库</span>
+          <span class="nav-badge" id="nav-badge-roles">0</span>
         </button>
         <button class="nav-item" data-page="settings">
           <span>🔌 平台与模型设置</span>
@@ -117,16 +118,50 @@
             <h1>② 选岗寻源与三层初筛</h1>
             <p class="subtitle">先看清当前岗位生效硬门槛与命脉技能，再直接页内拉取推荐池/四类词或拖入本地简历，执行严格判死初筛</p>
           </div>
-          <button class="btn secondary small" id="btn-sourcing-goto-roles">+ 管理/新建岗位</button>
+          <div class="header-actions">
+            <button class="btn primary-outline small" id="btn-sourcing-batch-import">📥 批量导入 JD</button>
+            <button class="btn secondary small" id="btn-sourcing-goto-roles">+ 管理/新建岗位</button>
+          </div>
         </header>
 
         <div id="no-role-guide" class="empty-card hidden">
           <h3>还没有配置招聘岗位</h3>
-          <p>先去「⚙ 岗位标准库」粘贴一段 JD，点一下「AI 自动提取」，即可生成硬门槛、命脉技能与四类搜索词。</p>
-          <button class="btn primary" id="btn-goto-roles">去新建第一个岗位</button>
+          <p>支持直接批量拖入多份 .docx / .pdf / .md / .txt 岗位 JD，或去「⚙ 岗位标准库」粘贴一段 JD 一键生成硬门槛与搜索词。</p>
+          <div class="inline-actions" style="justify-content:center;margin-top:12px;">
+            <button class="btn primary" id="btn-empty-batch-import">📥 批量导入多份 JD</button>
+            <button class="btn secondary" id="btn-goto-roles">去新建第一个岗位</button>
+          </div>
         </div>
 
         <div id="sourcing-workspace">
+          <!-- 多岗位快速筛选条（适配大量岗位快速定位切换） -->
+          <div class="sourcing-role-filter card" id="sourcing-role-filter-bar">
+            <input type="search" id="sourcing-role-search" placeholder="快速筛岗位：岗位名 / 城市 / 技能标签 / JD 关键词...">
+            <select id="sourcing-role-status">
+              <option value="">全部状态</option>
+              <option value="open">仅看在招</option>
+              <option value="paused">仅看暂停</option>
+            </select>
+            <select id="sourcing-role-city">
+              <option value="">全部城市</option>
+            </select>
+            <select id="sourcing-role-priority">
+              <option value="">全部优先级</option>
+              <option value="urgent">🔥急岗</option>
+              <option value="normal">常规</option>
+              <option value="low">低优</option>
+            </select>
+            <select id="sourcing-role-salary">
+              <option value="">全部薪资</option>
+              <option value="under20">20K 及以下</option>
+              <option value="20-35">20-35K</option>
+              <option value="35-50">35-50K</option>
+              <option value="50plus">50K 以上</option>
+            </select>
+            <span class="role-match-pill" id="sourcing-role-count">0 / 0 岗</span>
+            <button type="button" class="btn secondary small hidden" id="btn-sourcing-role-reset">重置</button>
+          </div>
+
           <!-- 顶部横向岗位进度卡 -->
           <div class="role-strip" id="sourcing-role-strip"></div>
 
@@ -388,15 +423,86 @@
         <header class="page-header">
           <div>
             <h1>⚙ 岗位标准库</h1>
-            <p class="subtitle">粘贴岗位 JD，点击「AI 自动提取」一次性生成硬门槛、命脉技能、院校政策、目标公司与四类搜索词</p>
+            <p class="subtitle">支持批量导入多份 .docx / .pdf / .md / .txt 岗位 JD，多维度检索筛选岗位，并配置硬门槛、命脉技能与搜索词</p>
           </div>
-          <button class="btn primary" id="btn-new-role">+ 新建岗位</button>
+          <div class="header-actions">
+            <button class="btn primary-outline" id="btn-open-batch-jd">📥 批量导入 JD</button>
+            <button class="btn primary" id="btn-new-role">+ 新建岗位</button>
+          </div>
         </header>
+
+        <!-- 多岗位检索与多维筛选栏 -->
+        <div class="roles-filter-panel card" id="roles-filter-bar">
+          <div class="roles-filter-row">
+            <input type="search" id="roles-filter-query" placeholder="搜岗位名 / JD 全文 / 技能标签 / 目标公司（支持多词空格组合）...">
+            <select id="roles-filter-status">
+              <option value="">全部状态</option>
+              <option value="open">在招</option>
+              <option value="paused">暂停</option>
+            </select>
+            <select id="roles-filter-priority">
+              <option value="">全部优先级</option>
+              <option value="urgent">🔥急岗</option>
+              <option value="normal">常规</option>
+              <option value="low">低优</option>
+            </select>
+            <select id="roles-filter-city">
+              <option value="">全部城市</option>
+            </select>
+            <select id="roles-filter-salary">
+              <option value="">全部薪资</option>
+              <option value="under20">20K 及以下</option>
+              <option value="20-35">20-35K</option>
+              <option value="35-50">35-50K</option>
+              <option value="50plus">50K 以上</option>
+            </select>
+            <select id="roles-filter-tag">
+              <option value="">全部技能标签</option>
+            </select>
+            <select id="roles-filter-sort">
+              <option value="">默认排序</option>
+              <option value="priority_desc">优先级：急岗优先</option>
+              <option value="salary_desc">薪资：高 → 低</option>
+              <option value="salary_asc">薪资：低 → 高</option>
+              <option value="updated_desc">最近更新</option>
+              <option value="name_asc">岗位名 A-Z</option>
+            </select>
+          </div>
+          <div class="roles-filter-meta">
+            <div class="roles-filter-meta-left">
+              <span class="role-match-pill" id="roles-match-count">命中 0 / 0 个岗位</span>
+              <button type="button" class="btn secondary small hidden" id="btn-roles-filter-reset">清空筛选</button>
+            </div>
+            <div class="roles-quick-tags" id="roles-quick-tags"></div>
+          </div>
+        </div>
 
         <div class="roles-layout">
           <div class="roles-list card" id="roles-list"></div>
 
-          <form class="role-form card" id="role-form">
+          <div class="roles-detail-col">
+            <!-- 选中岗位摘要与完整 JD 预览 + 联动入口 -->
+            <div class="card role-overview-card hidden" id="role-overview-card">
+              <div class="role-overview-top">
+                <div>
+                  <div class="role-overview-title-row">
+                    <h2 id="overview-role-name"></h2>
+                    <span id="overview-role-priority" class="pill info"></span>
+                    <span id="overview-role-status" class="pill green"></span>
+                  </div>
+                  <div class="role-overview-meta" id="overview-role-meta"></div>
+                </div>
+                <div class="header-actions">
+                  <button type="button" class="btn primary small" id="btn-role-goto-sourcing">去 ② 选岗寻源初筛</button>
+                  <button type="button" class="btn secondary small" id="btn-role-goto-ledger">看本岗候选人</button>
+                  <button type="button" class="btn secondary small" id="btn-toggle-jd-reader">展开完整 JD</button>
+                </div>
+              </div>
+              <div class="skill-chips" id="overview-role-tags"></div>
+              <div class="role-jd-reader hidden" id="role-jd-reader"></div>
+            </div>
+
+            <form class="role-form card" id="role-form">
             <div class="form-header">
               <h2 id="role-form-title">新建岗位</h2>
               <button type="button" class="btn danger-outline small hidden" id="btn-delete-role">删除岗位</button>
@@ -497,6 +603,7 @@
               <button type="submit" class="btn primary">保存岗位标准</button>
             </div>
           </form>
+          </div>
         </div>
       </section>
 
@@ -594,6 +701,71 @@
       <div class="modal-footer">
         <button type="button" class="btn secondary" data-close-modal="greet-modal">取消</button>
         <button type="button" class="btn primary" id="btn-confirm-greet">确认按安全频率发送</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：批量导入多份岗位 JD -->
+  <div id="batch-jd-modal" class="modal hidden">
+    <div class="modal-card xwide">
+      <div class="modal-header">
+        <div>
+          <h3>📥 批量导入岗位 JD（支持多选与拖拽）</h3>
+          <div class="muted-text">支持同时上传多份 .docx / .pdf / .md / .txt 文件；自动解析标题、城市、薪资、年限、学历与核心技能，检测重名冲突及加密/扫描件异常</div>
+        </div>
+        <button class="icon-btn" data-close-modal="batch-jd-modal">✕</button>
+      </div>
+
+      <div id="batch-jd-dropzone" class="dropzone batch-jd-dropzone">
+        <div class="batch-jd-drop-title">拖拽多份岗位 JD 文件到此处，或点击选择文件</div>
+        <div class="muted-text" style="margin:4px 0 10px;">支持 .docx、.pdf、.md、.txt（单文件 ≤ 10MB，单批最多 50 份；内置纯本地零依赖解析，不上传外网）</div>
+        <label class="btn primary-outline small file-btn">
+          选择多份 JD 文件
+          <input type="file" id="batch-jd-file-input" multiple accept=".docx,.pdf,.md,.txt" hidden>
+        </label>
+      </div>
+
+      <div id="batch-jd-toolbar" class="batch-jd-toolbar hidden">
+        <div class="batch-jd-summary" id="batch-jd-summary"></div>
+        <div class="batch-jd-controls">
+          <label class="checkbox-inline"><input type="checkbox" id="batch-jd-check-all" checked> 全选可导入</label>
+          <label class="batch-jd-policy-wrap">
+            <span>全局重名策略</span>
+            <select id="batch-jd-conflict-policy">
+              <option value="skip">跳过同名岗位 (skip)</option>
+              <option value="overwrite">覆盖更新已有岗位 (overwrite)</option>
+              <option value="rename">自动重命名新建 (rename)</option>
+            </select>
+          </label>
+          <button type="button" class="btn secondary small" id="btn-batch-jd-clear">清空列表</button>
+        </div>
+      </div>
+
+      <div id="batch-jd-preview-list" class="batch-jd-preview-list"></div>
+
+      <div class="modal-footer batch-jd-footer">
+        <span id="batch-jd-footer-hint" class="muted-text">请先选择或拖入需要导入的 JD 文件</span>
+        <div class="header-actions">
+          <button type="button" class="btn secondary" data-close-modal="batch-jd-modal">取消</button>
+          <button type="button" class="btn primary" id="btn-batch-jd-commit" disabled>确认批量导入</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：岗位完整 JD 快速查看 -->
+  <div id="role-jd-modal" class="modal hidden">
+    <div class="modal-card wide">
+      <div class="modal-header">
+        <h3 id="role-jd-modal-title">岗位完整 JD</h3>
+        <button class="icon-btn" data-close-modal="role-jd-modal">✕</button>
+      </div>
+      <div id="role-jd-modal-meta" class="role-overview-meta" style="margin-bottom:8px;"></div>
+      <div id="role-jd-modal-tags" class="skill-chips" style="margin-bottom:10px;"></div>
+      <div id="role-jd-modal-body" class="detail-raw" style="max-height:420px;"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn secondary" data-close-modal="role-jd-modal">关闭</button>
+        <button type="button" class="btn primary-outline" id="btn-role-jd-modal-edit">去岗位标准库编辑</button>
       </div>
     </div>
   </div>

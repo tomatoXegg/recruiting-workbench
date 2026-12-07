@@ -2,6 +2,11 @@ import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import {
+  VALID_CONFLICT_POLICIES,
+  filterAndSortRoles,
+  normalizeRoleNameKey
+} from './parsers/jd-batch-importer.mjs';
 
 export const DEFAULT_SETTINGS = {
   company: {
@@ -123,6 +128,7 @@ export function normalizeRoleInput(input, existing = null) {
     : [...new Set([...keywordGroups.ability, ...keywordGroups.tools, ...keywordGroups.product, ...keywordGroups.jargon])].slice(0, 8);
   const coreSkills = toStringList(input.coreSkills !== undefined ? input.coreSkills : (existing?.coreSkills || input.mustKeywords || existing?.mustKeywords));
   const mustKeywords = toStringList(input.mustKeywords !== undefined ? input.mustKeywords : (existing?.mustKeywords || coreSkills));
+  const tags = toStringList(input.tags !== undefined ? input.tags : (existing?.tags?.length ? existing.tags : coreSkills));
   const priority = ['urgent', 'normal', 'low'].includes(input.priority) ? input.priority : (existing?.priority || 'normal');
 
   return {
@@ -133,6 +139,8 @@ export function normalizeRoleInput(input, existing = null) {
     dailyTarget: clampInt(input.dailyTarget ?? existing?.dailyTarget, 5, 100, 20),
     status: ['open', 'paused'].includes(input.status) ? input.status : (existing?.status || 'open'),
     jdText: String(input.jdText ?? existing?.jdText ?? '').trim(),
+    summary: String(input.summary !== undefined ? input.summary : (existing?.summary || '')).trim(),
+    sourceFile: String(input.sourceFile !== undefined ? input.sourceFile : (existing?.sourceFile || '')).trim(),
     hardRules: {
       city: String(hard.city ?? existing?.hardRules?.city ?? '').trim(),
       minDegree: String(hard.minDegree ?? existing?.hardRules?.minDegree ?? '不限').trim() || '不限',
@@ -148,6 +156,7 @@ export function normalizeRoleInput(input, existing = null) {
       maxGapMonths: toNullableNum(hard.maxGapMonths !== undefined ? hard.maxGapMonths : existing?.hardRules?.maxGapMonths, false)
     },
     coreSkills,
+    tags,
     targetCompanies: toStringList(input.targetCompanies !== undefined ? input.targetCompanies : existing?.targetCompanies),
     keywordGroups,
     searchKeywords: mergedSearchKeywords,
@@ -284,6 +293,147 @@ export class WorkbenchStore {
       if (next.length === roles.length) throw new Error('未找到指定岗位');
       await atomicWriteJson(this.rolesFile, { roles: next });
       return { deleted: roleId };
+    });
+  }
+
+  async queryRoles(filter = {}) {
+    const roles = await this.listRoles();
+    return filterAndSortRoles(roles, filter);
+  }
+
+  async batchImportRoles(items, { defaultConflictPolicy = 'skip' } = {}) {
+    if (!Array.isArray(items) || items.length === 0) {
+      throw Object.assign(new Error('请至少勾选 1 个岗位进行批量导入'), { status: 400 });
+    }
+    const basePolicy = VALID_CONFLICT_POLICIES.includes(defaultConflictPolicy) ? defaultConflictPolicy : 'skip';
+
+    return this._enqueue(async () => {
+      const roles = await this.listRoles();
+      const results = [];
+      let created = 0;
+      let overwritten = 0;
+      let renamed = 0;
+      let skipped = 0;
+      let failed = 0;
+      let dirty = false;
+
+      const findExistingIndex = (name) => {
+        const key = normalizeRoleNameKey(name);
+        if (!key) return -1;
+        return roles.findIndex(r => normalizeRoleNameKey(r.name) === key);
+      };
+
+      const generateUniqueName = (baseName) => {
+        let suffix = 2;
+        while (suffix < 500) {
+          const candidate = `${baseName} (${suffix})`;
+          if (findExistingIndex(candidate) === -1) return candidate;
+          suffix += 1;
+        }
+        return `${baseName} (${randomBytes(2).toString('hex')})`;
+      };
+
+      for (let i = 0; i < items.length; i++) {
+        const rawItem = items[i];
+        const fileName = String(rawItem?.fileName || rawItem?.sourceFile || '').trim();
+        const rawName = String(rawItem?.name || '').trim();
+        if (!rawName) {
+          failed += 1;
+          results.push({
+            index: i,
+            fileName,
+            name: '',
+            status: 'failed',
+            reason: '岗位名称不能为空'
+          });
+          continue;
+        }
+
+        const policy = VALID_CONFLICT_POLICIES.includes(rawItem?.conflictPolicy)
+          ? rawItem.conflictPolicy
+          : basePolicy;
+        const existingIdx = findExistingIndex(rawName);
+
+        if (existingIdx >= 0) {
+          if (policy === 'skip') {
+            skipped += 1;
+            results.push({
+              index: i,
+              fileName,
+              name: rawName,
+              status: 'skipped',
+              reason: `与现有岗位「${roles[existingIdx].name}」同名，已跳过`,
+              existingRoleId: roles[existingIdx].id
+            });
+            continue;
+          }
+
+          if (policy === 'overwrite') {
+            const updated = normalizeRoleInput(rawItem, roles[existingIdx]);
+            roles[existingIdx] = updated;
+            overwritten += 1;
+            dirty = true;
+            results.push({
+              index: i,
+              fileName,
+              name: updated.name,
+              status: 'overwritten',
+              roleId: updated.id,
+              role: updated
+            });
+            continue;
+          }
+
+          if (policy === 'rename') {
+            const uniqueName = generateUniqueName(rawName);
+            const createdRole = normalizeRoleInput({ ...rawItem, name: uniqueName });
+            roles.unshift(createdRole);
+            renamed += 1;
+            dirty = true;
+            results.push({
+              index: i,
+              fileName,
+              originalName: rawName,
+              name: createdRole.name,
+              status: 'renamed',
+              roleId: createdRole.id,
+              role: createdRole
+            });
+            continue;
+          }
+        }
+
+        const createdRole = normalizeRoleInput(rawItem);
+        roles.unshift(createdRole);
+        created += 1;
+        dirty = true;
+        results.push({
+          index: i,
+          fileName,
+          name: createdRole.name,
+          status: 'created',
+          roleId: createdRole.id,
+          role: createdRole
+        });
+      }
+
+      if (dirty) {
+        await atomicWriteJson(this.rolesFile, { roles });
+      }
+
+      return {
+        summary: {
+          total: items.length,
+          created,
+          overwritten,
+          renamed,
+          skipped,
+          failed,
+          importedCount: created + overwritten + renamed
+        },
+        results,
+        roles
+      };
     });
   }
 
